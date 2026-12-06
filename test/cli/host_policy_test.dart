@@ -116,6 +116,53 @@ void main() {
     expect(policy.fields['flavor'], 'paid_pro');
   });
 
+  test('a version code or application id a host cannot have is a usage '
+      'error that names it', () async {
+    final project = await Directory.systemTemp.createTemp('policy-of-');
+    addTearDown(() => project.delete(recursive: true));
+    final config = await ProjectConfig.load(project.path);
+    Future<HostPolicy> of(String applicationId, String versionCode) =>
+        HostPolicy.of(
+          project.path,
+          config,
+          platform: 'android',
+          applicationId: applicationId,
+          versionCode: versionCode,
+        );
+    for (final versionCode in ['0', '07', '-1', 'seven', '2100000001', '']) {
+      await expectLater(
+        of('com.example.app', versionCode),
+        throwsA(
+          isA<Failure>()
+              .having((f) => f.code, 'code', 'BUILD_CONFIG_INVALID')
+              .having(
+                (f) => f.message,
+                'message',
+                allOf(contains('2100000000'), contains('"$versionCode"')),
+              ),
+        ),
+        reason: versionCode,
+      );
+    }
+    for (final applicationId in ['foo', 'com.1example', 'com..app', '']) {
+      await expectLater(
+        of(applicationId, '1'),
+        throwsA(
+          isA<Failure>()
+              .having((f) => f.code, 'code', 'BUILD_CONFIG_INVALID')
+              .having(
+                (f) => f.message,
+                'message',
+                allOf(contains('com.example.app'), contains('"$applicationId"')),
+              ),
+        ),
+        reason: applicationId,
+      );
+    }
+    final policy = await of('com.example.app', '2100000000');
+    expect(policy.fields['version_code'], '2100000000');
+  });
+
   test('a baseline of a flutter_patcher 1.0 host is not patched here', () {
     final legacy = {
       ...fields,

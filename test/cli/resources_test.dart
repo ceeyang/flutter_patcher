@@ -211,6 +211,45 @@ void main() {
       throwsA(isA<Failure>()),
     );
   });
+  test('a missing icon font is named', () async {
+    final dir = await Directory.systemTemp.createTemp('resources-fonts-');
+    addTearDown(() => dir.delete(recursive: true));
+    final patch = PatchResources(
+      dir.path,
+      dir.path,
+      Commands(dir.path),
+      dir.path,
+    );
+    await expectLater(
+      patch.collectFonts([
+        {'fontFamily': 'Absent', 'fontPackage': 'icons', 'codePoint': 65},
+      ], hostIcons: const []),
+      throwsA(
+        isA<Failure>()
+            .having((f) => f.code, 'code', 'FONT_SUBSET_FAILED')
+            .having((f) => f.message, 'message', contains('packages/icons/Absent')),
+      ),
+    );
+  });
+  test('a font the host names and never bundled is not carried', () async {
+    // As CupertinoIcons in an app without cupertino_icons: the host's own
+    // code draws it without the font, and so does the patch.
+    final dir = await Directory.systemTemp.createTemp('resources-fonts-');
+    addTearDown(() => dir.delete(recursive: true));
+    final patch = PatchResources(
+      dir.path,
+      dir.path,
+      Commands(dir.path),
+      dir.path,
+    );
+    final icon = {
+      'fontFamily': 'CupertinoIcons',
+      'fontPackage': 'cupertino_icons',
+      'codePoint': 62530,
+    };
+    await patch.collectFonts([icon], hostIcons: [icon]);
+    expect(patch.fonts, isEmpty);
+  });
   test('an SO bundle ships every changed font file whole', () async {
     final dir = await Directory.systemTemp.createTemp('resources-so-fonts-');
     addTearDown(() => dir.delete(recursive: true));

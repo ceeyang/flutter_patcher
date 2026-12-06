@@ -465,10 +465,18 @@ class PatchResources {
         });
       }
     }
+    // A family the host's own code names and its bundle never had draws on
+    // the device as it does without the patch: nothing to carry. Any other
+    // family the patch names must be in the bundle.
+    final missing = groups.keys.where((f) => !found.contains(f)).toSet()
+      ..removeWhere(hostGroups.containsKey);
     require(
-      found.containsAll(groups.keys),
+      missing.isEmpty,
       'FONT_SUBSET_FAILED',
-      'Referenced font is absent from Flutter bundle',
+      'Icon font is not in the Flutter bundle: '
+          '${(missing.toList()..sort()).join(', ')}. Declare it under '
+          'flutter: fonts in pubspec.yaml, or depend on the package that '
+          'has it',
     );
   }
 }

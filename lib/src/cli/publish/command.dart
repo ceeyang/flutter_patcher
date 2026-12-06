@@ -85,7 +85,13 @@ Future<Map<String, dynamic>> publication(ArgResults args) async {
     'PUBLISH_CONFIG_INVALID',
     'No patch to publish; run patch first or pass --patch.',
   );
-  final report = await readObject(p.join(directory!, 'patch.json'));
+  require(
+    await File(p.join(directory!, 'patch.json')).exists(),
+    'PUBLISH_CONFIG_INVALID',
+    '$directory is not a patch output: it has no patch.json. Pass the '
+        'directory patch wrote, or drop --patch for the latest one.',
+  );
+  final report = await readObject(p.join(directory, 'patch.json'));
   final scope = report['scope'], patchKey = report['patch_key'];
   require(
     outputStatuses.contains(report['status']) &&

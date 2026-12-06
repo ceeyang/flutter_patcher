@@ -273,6 +273,24 @@ void main() {
     );
   });
 
+  test('a directory without patch.json is not a patch output', () async {
+    final empty = await Directory(p.join(root.path, 'empty')).create();
+    for (final dir in [empty.path, p.join(root.path, 'nope')]) {
+      await expectLater(
+        publish(['--patch', dir, '--yes']),
+        throwsA(
+          isA<Failure>()
+              .having((f) => f.code, 'code', 'PUBLISH_CONFIG_INVALID')
+              .having(
+                (f) => f.message,
+                'message',
+                allOf(contains(dir), contains('patch.json')),
+              ),
+        ),
+      );
+    }
+  });
+
   test('a patch output of flutter_patcher 1.0 is not published here', () async {
     final dir = await output();
     await writeObject(p.join(dir, 'patch.json'), {

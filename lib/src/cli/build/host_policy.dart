@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
-import 'package:yaml/yaml.dart';
 
 import '../core.dart';
 import '../crypto/ed25519.dart';
@@ -56,26 +55,29 @@ class HostPolicy {
       platformOfAbi[fields['abi']] != 'ios' || fields['strategy'] == 'bytecode',
       'iOS hosts load bytecode only',
     );
-    check(
-      matches(
-        'application_id',
-        r'[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+',
-      ),
-      'application_id',
-    );
+    check(validApplicationId(fields['application_id'] ?? ''), 'application_id');
     check(
       matches('channel', scopeNamePattern) &&
           matches('flavor', scopeNamePattern),
       'flavor and channel take letters, digits and _ only',
     );
-    check(
-      matches('version_code', r'[1-9][0-9]{0,9}') &&
-          int.parse(fields['version_code']!) <= 2100000000,
-      'version_code',
-    );
+    check(validVersionCode(fields['version_code'] ?? ''), 'version_code');
     final key = fields['fptc_key']!;
     check(key == '-' || rawEd25519Key(key) != null, 'fptc_key');
   }
+
+  /// Two or more names joined by dots, each a letter and then letters,
+  /// digits and _: what Android takes as an application id.
+  static bool validApplicationId(String value) =>
+      RegExp(r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$')
+          .hasMatch(value);
+
+  /// A whole number from 1 to [maxVersionCode], the highest Google Play
+  /// takes, written without leading zeros.
+  static bool validVersionCode(String value) =>
+      RegExp(r'^[1-9][0-9]{0,9}$').hasMatch(value) &&
+      int.parse(value) <= maxVersionCode;
+  static const maxVersionCode = 2100000000;
 
   /// A stored policy, as `build` recorded it in a baseline.
   factory HostPolicy.parse(String text) {
@@ -165,27 +167,46 @@ class HostPolicy {
     }
     applicationId ??= await projectApplicationId(project, platform);
     versionCode ??= await buildNumber(project);
-    return HostPolicy({
-      'schema': '2',
-      'strategy': strategy,
-      'abi': platform == 'ios' ? 'ios-arm64' : 'arm64-v8a',
-      'application_id': applicationId,
-      'version_code': versionCode,
-      'flavor': flavor ?? 'default',
-      'channel': channel ?? 'production',
-      'fptc_key': config.hostKey ?? '-',
-    });
+    // Given as options or read from the project: either way the user's.
+    require(
+      validApplicationId(applicationId),
+      'BUILD_CONFIG_INVALID',
+      'The application id is two or more names joined by dots, each a '
+          'letter and then letters, digits and _, such as com.example.app, '
+          'not "$applicationId"; pass --application-id.',
+    );
+    require(
+      validVersionCode(versionCode),
+      'BUILD_CONFIG_INVALID',
+      'The version code is a whole number from 1 to $maxVersionCode '
+          'without leading zeros, not "$versionCode"; pass --version-code.',
+    );
+    try {
+      return HostPolicy({
+        'schema': '2',
+        'strategy': strategy,
+        'abi': platform == 'ios' ? 'ios-arm64' : 'arm64-v8a',
+        'application_id': applicationId,
+        'version_code': versionCode,
+        'flavor': flavor ?? 'default',
+        'channel': channel ?? 'production',
+        'fptc_key': config.hostKey ?? '-',
+      });
+    } on FormatException catch (error) {
+      throw Failure('BUILD_CONFIG_INVALID', error.message);
+    }
   }
 }
 
 /// The build number of [project]'s pubspec version (`1.2.0+7` is 7): the
 /// versionCode and CFBundleVersion Flutter builds it with.
 Future<String> buildNumber(String project) async {
-  final pubspec = loadYaml(
+  final pubspec = parseYaml(
     await File(p.join(project, 'pubspec.yaml')).readAsString(),
-  ) as Map;
+    'pubspec.yaml',
+  );
   final match = RegExp(r'^[^+]+\+([1-9][0-9]*)$')
-      .firstMatch('${pubspec['version']}');
+      .firstMatch('${pubspec is Map ? pubspec['version'] : null}');
   require(
     match != null,
     'BUILD_CONFIG_INVALID',

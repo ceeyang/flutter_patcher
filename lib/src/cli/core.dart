@@ -102,6 +102,21 @@ void require(bool condition, String code, String message) {
   if (!condition) throw Failure(code, message);
 }
 
+/// The YAML document [text] of the file the user wrote as [file]. A syntax
+/// error is theirs to correct: it names the file, the line and the reason.
+Object? parseYaml(String text, String file) {
+  try {
+    return loadYaml(text);
+  } on YamlException catch (error) {
+    final line = error.span?.start.line;
+    throw Failure(
+      'CONFIG_INVALID',
+      '$file is not valid YAML'
+          '${line == null ? '' : ' at line ${line + 1}'}: ${error.message}',
+    );
+  }
+}
+
 /// Rejects a directory whose name matches an excluded one only up to case.
 /// On a case-insensitive file system tools would write generated output into
 /// it, so its contents would differ between hosts; every host rejects it.

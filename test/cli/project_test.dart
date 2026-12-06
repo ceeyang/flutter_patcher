@@ -6,6 +6,7 @@ import 'package:flutter_patcher/src/cli/core.dart';
 
 import 'dart:convert';
 
+import 'package:flutter_patcher/src/cli/build/defines.dart';
 import 'package:flutter_patcher/src/cli/build/host_policy.dart';
 import 'package:flutter_patcher/src/cli/crypto/ed25519.dart';
 import 'package:flutter_patcher/src/cli/project.dart';
@@ -111,6 +112,32 @@ void main() {
   test('a pubspec version without a build number is refused', () async {
     File(p.join(project.path, 'pubspec.yaml'))
         .writeAsStringSync('name: app\nversion: 2.1.0\n');
+    await expectLater(
+      buildNumber(project.path),
+      failure('BUILD_CONFIG_INVALID'),
+    );
+  });
+  test('a YAML syntax error names the file and the line', () async {
+    Matcher invalid(String file, int line) => throwsA(
+      isA<Failure>()
+          .having((e) => e.code, 'code', 'CONFIG_INVALID')
+          .having(
+            (e) => e.message,
+            'message',
+            allOf(contains(file), contains('line $line')),
+          ),
+    );
+    File(p.join(project.path, ProjectConfig.file))
+        .writeAsStringSync('store: file:///tmp/p\nurl: a: b\n');
+    await expectLater(
+      ProjectConfig.load(project.path),
+      invalid(ProjectConfig.file, 2),
+    );
+    File(p.join(project.path, 'pubspec.yaml'))
+        .writeAsStringSync('name: app\nversion: 2.1.0+42\nflutter: a: b\n');
+    await expectLater(buildNumber(project.path), invalid('pubspec.yaml', 3));
+    await expectLater(buildName(project.path), invalid('pubspec.yaml', 3));
+    File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync('- app\n');
     await expectLater(
       buildNumber(project.path),
       failure('BUILD_CONFIG_INVALID'),

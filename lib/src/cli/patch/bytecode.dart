@@ -119,9 +119,13 @@ class BytecodeProducer implements CodeProducer {
     for (final name in own) {
       final root = roots[name] as Uri?;
       if (root == null) continue;
-      await for (final entity in Directory.fromUri(
-        root,
-      ).list(recursive: true, followLinks: false)) {
+      // A package of assets alone, such as cupertino_icons, has no lib/.
+      final lib = Directory.fromUri(root);
+      if (!await lib.exists()) continue;
+      await for (final entity in lib.list(
+        recursive: true,
+        followLinks: false,
+      )) {
         if (entity is File && entity.path.endsWith('.dart')) {
           final relative = p
               .relative(entity.path, from: root.toFilePath())
@@ -337,6 +341,9 @@ class BytecodeProducer implements CodeProducer {
       ),
     );
     final compiling = _compile(true);
+    // The bundle is awaited first: a compile that fails before it is done
+    // has a listener, or the failure is an unhandled error, not this one's.
+    compiling.ignore();
     try {
       await bundling;
     } catch (_) {

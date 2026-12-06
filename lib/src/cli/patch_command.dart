@@ -93,13 +93,28 @@ Future<int> patchCommand(ArgResults args) async {
               commands,
             ),
     );
-    final resolved = await baselines.resolve(
-      flavor,
-      versionCode,
-      abi: abi,
-      expectedFingerprint: args['fingerprint'] as String?,
-      sdkRoot: sdk.root,
-    );
+    final ResolvedRelease resolved;
+    try {
+      resolved = await baselines.resolve(
+        flavor,
+        versionCode,
+        abi: abi,
+        expectedFingerprint: args['fingerprint'] as String?,
+        // A withdrawal compiles nothing: any Flutter version writes it.
+        sdkRoot: withdraw ? null : sdk.root,
+      );
+    } on Failure catch (e) {
+      // The baseline is sound; it is the SDK that is another one.
+      if (e.code == 'BASELINE_INVALID' &&
+          e.message.startsWith('Selected SDK')) {
+        throw Failure(
+          'PATCH_BASELINE_INCOMPATIBLE',
+          'SDK differs from baseline: Flutter ${sdk.version} did not build '
+              'this host',
+        );
+      }
+      rethrow;
+    }
     final output = p.absolute(
       args['out'] as String? ??
           p.join(

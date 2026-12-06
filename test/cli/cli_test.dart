@@ -78,6 +78,54 @@ void main() {
         : 'Needs a supported host',
   );
   test(
+    'what the user wrote wrong fails with its documented code',
+    () async {
+      final temp = await Directory.systemTemp.createTemp('cli-invalid-');
+      addTearDown(() => temp.delete(recursive: true));
+      File('${temp.path}/pubspec.yaml')
+          .writeAsStringSync('name: app\nversion: 1.0.0+3\n');
+      Future<ProcessResult> build(List<String> extra) => cli([
+        'build',
+        'android',
+        '--project',
+        temp.path,
+        '--application-id',
+        'com.example.app',
+        ...extra,
+      ]);
+      for (final extra in [
+        ['--version-code', '0'],
+        ['--application-id', 'foo'],
+      ]) {
+        final result = await build(extra);
+        expect(result.exitCode, 2, reason: '$extra');
+        final report = jsonDecode(result.stderr as String) as Map;
+        expect(report['code'], 'BUILD_CONFIG_INVALID', reason: '$extra');
+        expect(report['message'], contains('"${extra[1]}"'));
+      }
+      File('${temp.path}/flutter_patcher.yaml').writeAsStringSync('trust: [\n');
+      final built = await build([]);
+      expect(built.exitCode, 2);
+      expect((jsonDecode(built.stderr as String) as Map)['code'], 'CONFIG_INVALID');
+      for (final command in ['init', 'publish']) {
+        final result = await cli([command, '--project', temp.path]);
+        expect(result.exitCode, 2, reason: command);
+        expect(
+          result.stderr,
+          allOf(
+            startsWith('CONFIG_INVALID: '),
+            contains('flutter_patcher.yaml'),
+            contains('line '),
+          ),
+          reason: command,
+        );
+      }
+    },
+    skip: HostIdentity.verified.contains(HostIdentity.current().key)
+        ? false
+        : 'Needs a supported host',
+  );
+  test(
     'unsupported host emits a structured failure',
     () async {
       final result = await cli(['doctor', '--json', '--offline']);

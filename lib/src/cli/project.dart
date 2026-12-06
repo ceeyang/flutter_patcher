@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
-import 'package:yaml/yaml.dart';
 
 import 'core.dart';
 import 'crypto/ed25519.dart';
@@ -53,7 +52,7 @@ class ProjectConfig {
     await rejectLinks(path);
     var values = const {};
     if (await File(path).exists()) {
-      final document = loadYaml(await File(path).readAsString());
+      final document = parseYaml(await File(path).readAsString(), file);
       require(
         document == null || document is Map,
         'CONFIG_INVALID',

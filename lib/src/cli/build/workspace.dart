@@ -67,9 +67,9 @@ class BuildWorkspace {
 
   static Future<bool> _member(String package) async {
     final pubspec = File(p.join(package, 'pubspec.yaml'));
-    return await pubspec.exists() &&
-        (loadYaml(await pubspec.readAsString()) as Map)['resolution'] ==
-            'workspace';
+    if (!await pubspec.exists()) return false;
+    final document = parseYaml(await pubspec.readAsString(), pubspec.path);
+    return document is Map && document['resolution'] == 'workspace';
   }
 
   /// The directory pub resolves [package] from: the root of its workspace
