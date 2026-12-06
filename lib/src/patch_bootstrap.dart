@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import 'bootstrap/assets.dart';
+import 'bootstrap/error_window.dart';
 import 'bootstrap/fonts.dart';
 import 'bootstrap/transport.dart';
 import 'bootstrap/runner.dart';
@@ -54,7 +55,6 @@ class PatchBootstrap {
     if (_started) return;
     _started = true;
     var watching = true;
-    void Function()? stopObserving;
     final runner = _runner = BootRunner(
       call: BootstrapTransport().call,
       load: loadModule,
@@ -76,7 +76,7 @@ class PatchBootstrap {
 
         PlatformDispatcher.instance.onError = onError;
         FlutterError.onError = onFlutterError;
-        stopObserving = () {
+        bootErrorWindow.observing(() {
           watching = false;
           if (identical(PlatformDispatcher.instance.onError, onError)) {
             PlatformDispatcher.instance.onError = oldPlatform;
@@ -84,7 +84,7 @@ class PatchBootstrap {
           if (identical(FlutterError.onError, onFlutterError)) {
             FlutterError.onError = oldFlutter;
           }
-        };
+        });
       },
     );
     await runner.run(
@@ -92,9 +92,7 @@ class PatchBootstrap {
       fingerprint: fingerprint,
       publicKeyBase64: publicKeyBase64,
     );
-    if (stopObserving != null) {
-      Timer(const Duration(seconds: 5), stopObserving!);
-    }
+    bootErrorWindow.bootstrapped();
     // Android FlutterRenderer confirms the first frame for the armed attempt.
     // This works for both host and whole-module bindings without creating one.
   }

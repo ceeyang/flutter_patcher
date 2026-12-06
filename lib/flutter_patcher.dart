@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 
 import 'src/blacklist.dart';
 import 'src/boot_diagnostic.dart';
+import 'src/bootstrap/error_window.dart';
 import 'src/io_stub.dart' if (dart.library.io) 'src/io.dart' as platform_io;
 import 'src/patch_file.dart';
 import 'src/patch_info.dart';
@@ -256,6 +257,9 @@ class FlutterPatcher {
     _inited = true;
     _verifyAfter = verifyAfter;
 
+    // The bootstrap's observer of a patched start closes with this window,
+    // not after a time of its own.
+    bootErrorWindow.own();
     _installBootErrorCatchers();
 
     try {
@@ -590,5 +594,6 @@ class _BootVerifier with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     FlutterPatcher._dartHookActive = false;
+    bootErrorWindow.close();
   }
 }
