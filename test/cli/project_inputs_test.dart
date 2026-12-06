@@ -118,4 +118,51 @@ void main() {
       failsWith('CACHE_INVALID'),
     );
   }, skip: Platform.isWindows ? null : 'Junctions exist only on Windows');
+
+  test('a plugin digest covers every file outside lib/ that reaches a build', () async {
+    final root = (await Directory.systemTemp.createTemp('outside-lib-')).path;
+    addTearDown(() => Directory(root).delete(recursive: true));
+    Future<void> put(String path, String text) =>
+        File(p.join(root, 'plugin', path))
+            .create(recursive: true)
+            .then((f) => f.writeAsString(text));
+    await put(
+      'pubspec.yaml',
+      'name: plugin\nversion: 1.0.0\nflutter:\n  plugin:\n    ffiPlugin: true\n',
+    );
+    await put('lib/plugin.dart', 'int one() => 1;');
+    await put('src/plugin.c', 'int one(void) { return 1; }');
+    await put('android/build.gradle', 'android {}');
+    await put('README.md', 'one');
+    await put('test/plugin_test.dart', 'void main() {}');
+    await put('example/lib/main.dart', 'void main() {}');
+    final config = p.join(root, 'package_config.json');
+    await File(config).writeAsString(
+      jsonEncode({
+        'packages': [
+          {'name': 'plugin', 'rootUri': 'plugin'},
+        ],
+      }),
+    );
+    Future<Object?> digest() async =>
+        ((await packageInputs(config))['plugin'] as Map)['outside_lib_sha256'];
+    final first = await digest();
+    expect(first, isA<String>());
+    // Dart code, the version, documentation, tests and the example are not it.
+    await put('lib/plugin.dart', 'int one() => 2;');
+    await put(
+      'pubspec.yaml',
+      'name: plugin\nversion: 1.0.1\nflutter:\n  plugin:\n    ffiPlugin: true\n',
+    );
+    await put('README.md', 'two');
+    await put('test/plugin_test.dart', 'void main() { }');
+    await put('example/lib/main.dart', 'void main() { }');
+    expect(await digest(), first);
+    // Native sources are, wherever the package keeps them.
+    await put('src/plugin.c', 'int one(void) { return 2; }');
+    final changed = await digest();
+    expect(changed, isNot(first));
+    await put('tool/gen.dart', 'void main() {}');
+    expect(await digest(), isNot(changed));
+  });
 }

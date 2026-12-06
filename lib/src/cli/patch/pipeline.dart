@@ -108,6 +108,29 @@ Object? _nativeBuildInputs(Object? entry, String platform) => entry is! Map
         },
       };
 
+/// What a host records of a plugin besides its platform directories; a host
+/// built before they were recorded has neither.
+const _pluginDigests = ['plugin_sha256', 'outside_lib_sha256'];
+
+/// Whether a native package's change from [before] to [now] is in its Dart
+/// code alone: for a plugin, the same declaration (what the generated
+/// registrant is made from) and the same bytes in every file outside lib/,
+/// wherever it keeps native sources. Both must be recorded: what a host
+/// did not record cannot be shown unchanged. An SO patch rebuilds libapp.so
+/// with that Dart code, and the native side it talks to is the host's own.
+/// A package new or gone qualifies when it has no native file for the
+/// platform, as a desktop plugin has none for Android.
+bool _dartAlone(Map? now, Map? before) {
+  Object files(Map? m) => canonical(m?['native_files'] ?? const {});
+  if (files(now) != files(before)) return false;
+  if (now == null || before == null) {
+    return ((now ?? before)!['native_files'] as Map? ?? const {}).isEmpty;
+  }
+  if (now['native'] != before['native']) return false;
+  if (now['native'] != true) return true;
+  return _pluginDigests.every((k) => now[k] != null && now[k] == before[k]);
+}
+
 /// Compares package inputs with the release's [previous] ones. Native
 /// changes become facts for the rules; each changed pure-Dart dependency is
 /// recorded as changed. True if any pure-Dart dependency changed.
@@ -129,12 +152,22 @@ bool compareInputs(
     ...previous.keys.cast<String>(),
   }) {
     if (name == app) continue;
-    final now = inputs(current, name), before = inputs(previous, name);
+    var now = inputs(current, name), before = inputs(previous, name);
+    // Hosts built before plugin declarations were recorded have none.
+    if (now != null && before != null) {
+      for (final key in _pluginDigests) {
+        if (now!.containsKey(key) != before!.containsKey(key)) {
+          now = {...now}..remove(key);
+          before = {...before}..remove(key);
+        }
+      }
+    }
     if (canonical(now) == canonical(before)) continue;
-    if (now?['native'] == true ||
-        before?['native'] == true ||
-        (now?['native_files'] as Map? ?? {}).isNotEmpty ||
-        (before?['native_files'] as Map? ?? {}).isNotEmpty) {
+    if ((now?['native'] == true ||
+            before?['native'] == true ||
+            (now?['native_files'] as Map? ?? {}).isNotEmpty ||
+            (before?['native_files'] as Map? ?? {}).isNotEmpty) &&
+        !(facts.strategy == 'so' && _dartAlone(now, before))) {
       facts.nativeDependencies.add(name);
       continue;
     }
@@ -221,7 +254,11 @@ class PatchCode {
     required this.fonts,
     this.metadata = const {},
     this.report = const {},
+    this.symbols,
   });
+
+  /// Where the build of an obfuscated patch wrote its symbols.
+  final String? symbols;
 
   /// A key of [codePaths], and the file holding that code.
   final String kind, file;
@@ -334,7 +371,10 @@ class PatchPipeline {
       trace('baseline');
 
       current.phase = 'sources';
-      final workspace = BuildWorkspace(work);
+      // An SO patch rebuilds where its host was built: see RunWork.soProject.
+      final workspace = BuildWorkspace(
+        resolved.strategy == 'so' ? await RunWork.soProject(cache) : work,
+      );
       current.project = await workspace.copyPackage(
         req.project,
         application: true,
@@ -466,34 +506,40 @@ class PatchPipeline {
       await baselines.recheck(resolved, sdkRoot: sdk.root);
       final so = resolved.strategy == 'so';
       final policy = await hostPolicyOf(resolved);
-      final output = await writeOutput(req, draft, seal, {
-        'status': 'patch_created',
-        // The host this patch is for, which names its file.
-        'scope': hostScope(policy, resolved.fingerprint),
-        // The host's patch key, or `-`: whether this patch must be signed.
-        'patch_key': policy.patchKey,
-        'platform': req.platform,
-        'abi': req.abi,
-        'strategy': resolved.strategy,
-        'fingerprint': resolved.fingerprint,
-        'module_id': req.moduleId,
-        'min_build': req.minBuild,
-        ...code.report,
-        'defines': ?current.patch.report,
-        'changed': facts.changed,
-        if (current.rules.warnings.isNotEmpty)
-          'warnings': current.rules.warnings,
-        'draft_sha256': draft.digest,
-        'bytes': draft.payload.length,
-        if (!so) 'checks': current.reports,
-        'device_verified': false,
-        'release_baseline_verified': true,
-        'release': resolved.report,
-        'baseline_cache': {
-          if (!so) 'compile': resolved.compileRoot,
-          'release': resolved.releaseRoot,
+      final output = await writeOutput(
+        req,
+        draft,
+        seal,
+        symbols: code.symbols,
+        {
+          'status': 'patch_created',
+          // The host this patch is for, which names its file.
+          'scope': hostScope(policy, resolved.fingerprint),
+          // The host's patch key, or `-`: whether this patch must be signed.
+          'patch_key': policy.patchKey,
+          'platform': req.platform,
+          'abi': req.abi,
+          'strategy': resolved.strategy,
+          'fingerprint': resolved.fingerprint,
+          'module_id': req.moduleId,
+          'min_build': req.minBuild,
+          ...code.report,
+          'defines': ?current.patch.report,
+          'changed': facts.changed,
+          if (current.rules.warnings.isNotEmpty)
+            'warnings': current.rules.warnings,
+          'draft_sha256': draft.digest,
+          'bytes': draft.payload.length,
+          if (!so) 'checks': current.reports,
+          'device_verified': false,
+          'release_baseline_verified': true,
+          'release': resolved.report,
+          'baseline_cache': {
+            if (!so) 'compile': resolved.compileRoot,
+            'release': resolved.releaseRoot,
+          },
         },
-      });
+      );
       await RunWork.finish(work);
       return output;
     } catch (error) {
@@ -554,11 +600,15 @@ class PatchPipeline {
     PatchRequest req,
     PatchDraft draft,
     Sealer seal,
-    Map<String, Object?> report,
-  ) async {
+    Map<String, Object?> report, {
+    String? symbols,
+  }) async {
     final pending = temporaryName(p.absolute(req.output));
     await Directory(pending).create(recursive: true);
     await draft.write(pending);
+    if (symbols != null) {
+      await copySymbols(symbols, p.join(pending, 'symbols'));
+    }
     await writeObject(p.join(pending, 'patch.json'), report);
     final sealed = await seal(pending, report);
     await rejectLinks(req.output);

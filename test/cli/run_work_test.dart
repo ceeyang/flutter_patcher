@@ -144,4 +144,17 @@ void main() {
       );
     });
   });
+
+  test('every SO run copies and builds in one directory of the cache', () async {
+    // libapp.so carries the directory it was built in: a patch's rebuild
+    // equals its host's only when both happen in the same one.
+    final cache = await Directory.systemTemp.createTemp('so-work-');
+    addTearDown(() => cache.delete(recursive: true));
+    final first = await RunWork.soProject(cache.path);
+    expect(first, p.join(cache.path, 'so', 'work'));
+    await File(p.join(first, 'project', 'left.txt')).create(recursive: true);
+    final second = await RunWork.soProject(cache.path);
+    expect(second, first);
+    expect(await Directory(second).list().toList(), isEmpty);
+  });
 }

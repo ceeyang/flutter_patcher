@@ -134,6 +134,17 @@ Future<Map<String, dynamic>> packageInputs(
           .toString(),
       'version': '${yaml['version']}',
       'native': native,
+      // What the generated plugin registrant is made from: an SO patch can
+      // carry a plugin's Dart code when this and its native files are as in
+      // the host (see compareInputs).
+      if (native) ...{
+        'plugin_sha256': sha256
+            .convert(
+              utf8.encode(jsonEncode((portable['flutter'] as Map)['plugin'])),
+            )
+            .toString(),
+        'outside_lib_sha256': await _outsideLib(Directory.fromUri(root)),
+      },
       'native_files': {
         for (final k in files.keys.toList()..sort()) k: files[k],
       },
@@ -142,4 +153,58 @@ Future<Map<String, dynamic>> packageInputs(
     };
   }
   return inputs;
+}
+
+/// A digest of every file of the package at [root] that is not its Dart
+/// library code: native sources wherever the package keeps them (android/,
+/// but also src/, rust/, a pigeon definition), build scripts and tools.
+/// Left out is what cannot reach a build: lib/ (compared as Dart code),
+/// tests, the example, documentation, the pubspec (its version always
+/// changes; its plugin declaration has a digest of its own) and what
+/// builds generate.
+Future<String> _outsideLib(Directory root) async {
+  const notCode = {'lib', 'test', 'example', 'doc'};
+  const generated = {
+    'build',
+    '.gradle',
+    '.dart_tool',
+    '.git',
+    '.cxx',
+    '.idea',
+    'ephemeral',
+  };
+  const files = {
+    'pubspec.yaml',
+    'pubspec.lock',
+    'analysis_options.yaml',
+    'LICENSE',
+  };
+  final rows = <String>[];
+  Future<void> visit(Directory directory, bool top) async {
+    await for (final entry in directory.list(followLinks: false)) {
+      final name = p.basename(entry.path);
+      if (entry is Directory) {
+        if (generated.contains(name) || (top && notCode.contains(name))) {
+          continue;
+        }
+        await visit(entry, false);
+      } else if (entry is File) {
+        if (name.toLowerCase().endsWith('.md') ||
+            (top && files.contains(name))) {
+          continue;
+        }
+        final relative = p
+            .relative(entry.path, from: root.path)
+            .replaceAll('\\', '/');
+        rows.add('$relative ${await hashFile(entry.path)}');
+      } else {
+        // A link's target is outside what this digest covers: never equal.
+        rows.add('${entry.path} link ${DateTime.now().microsecondsSinceEpoch}');
+      }
+    }
+  }
+
+  if (await root.exists()) await visit(root, true);
+  rows.sort();
+  return sha256.convert(utf8.encode(rows.join('\n'))).toString();
 }

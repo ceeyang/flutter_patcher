@@ -163,6 +163,15 @@ ArgParser parser() {
         'so its code may build IconData at run time (code points from a '
         'server); the host is larger. Its patches follow it.',
   );
+  build.addFlag(
+    'obfuscate',
+    negatable: false,
+    help:
+        'SO hosts only: rename the identifiers in libapp.so, as flutter '
+        'build --obfuscate does. Each patch of the host is obfuscated too. '
+        'The symbols that read stack traces are written to the symbols '
+        'directory of the build output and of every patch output: keep them.',
+  );
   forwardedOptions(build);
   final doctor = environmentOptions()
     ..addOption(

@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:args/args.dart';
 import 'package:path/path.dart' as p;
-import 'package:yaml/yaml.dart';
 
 import '../core.dart';
 
@@ -255,8 +254,9 @@ Map<String, String> _envFile(String text, String path, String code) {
 /// The build name flutter_tools reads from [project]'s pubspec: its version
 /// before `+`, or null when it has none or one that is not a version.
 Future<String?> buildName(String project) async {
-  final pubspec = loadYaml(
+  final pubspec = parseYaml(
     await File(p.join(project, 'pubspec.yaml')).readAsString(),
+    'pubspec.yaml',
   );
   final version = pubspec is Map ? pubspec['version']?.toString() : null;
   if (version == null) return null;
@@ -293,6 +293,7 @@ class BuildInputs {
     required this.builtins,
     this.flutterArgs = const [],
     this.treeShakeIcons = true,
+    this.obfuscate = false,
     this.recorded = true,
   });
 
@@ -303,6 +304,7 @@ class BuildInputs {
     required this.defines,
     required this.flutterArgs,
     this.treeShakeIcons = true,
+    this.obfuscate = false,
     required Map<String, String> sdk,
     required String? flavor,
     required String? buildName,
@@ -335,10 +337,16 @@ class BuildInputs {
     }
     // Schema 2 is a host with its icon fonts whole; flutter_patcher 1.1.1
     // and older read schema 1 only, so they refuse it instead of subsetting
-    // its fonts.
+    // its fonts. Schema 3 is an obfuscated host, with either kind of fonts:
+    // a flutter_patcher that does not know it refuses to patch it without
+    // obfuscation.
     final schema = recorded['schema'];
+    final shaken = recorded['tree_shake_icons'] != false;
+    final obfuscated = recorded['obfuscate'] == true;
     require(
-      schema == 1 || (schema == 2 && recorded['tree_shake_icons'] == false),
+      (schema == 1 && shaken && !obfuscated) ||
+          (schema == 2 && !shaken && !obfuscated) ||
+          (schema == 3 && obfuscated),
       'PATCH_BASELINE_INCOMPATIBLE',
       'This host was built by a newer flutter_patcher; update flutter_patcher.',
     );
@@ -347,7 +355,8 @@ class BuildInputs {
       defines: Map<String, String>.from(recorded['dart_defines'] as Map),
       builtins: Map<String, String>.from(recorded['builtin_defines'] as Map),
       flutterArgs: List<String>.from(recorded['flutter_args'] as List),
-      treeShakeIcons: schema == 1,
+      treeShakeIcons: shaken,
+      obfuscate: obfuscated,
     );
   }
 
@@ -365,16 +374,27 @@ class BuildInputs {
   /// a patch neither subsets nor checks icons.
   final bool treeShakeIcons;
 
+  /// True for an SO host built with `--obfuscate`: its libapp.so, and that
+  /// of each of its patches, has its identifiers renamed, and each build
+  /// writes the symbols that read its stack traces ([symbolsDir]).
+  final bool obfuscate;
+
+  /// Where a `flutter build` of an obfuscated host or patch in [project]
+  /// writes its symbols; they go to the output's `symbols` directory.
+  static String symbolsDir(String project) =>
+      p.join(project, '.dart_tool', 'flutter_patcher_symbols');
+
   /// False for a host built before build inputs were recorded.
   final bool recorded;
 
   Map<String, Object?> toJson() => {
-    'schema': treeShakeIcons ? 1 : 2,
+    'schema': obfuscate ? 3 : (treeShakeIcons ? 1 : 2),
     'target': target,
     'dart_defines': defines,
     'builtin_defines': builtins,
     'flutter_args': flutterArgs,
     if (!treeShakeIcons) 'tree_shake_icons': false,
+    if (obfuscate) 'obfuscate': true,
   };
 
   /// The defines of every kernel flutter_patcher compiles itself.
@@ -407,6 +427,11 @@ class BuildInputs {
       if (defines.isNotEmpty) '--dart-define-from-file=$file',
       // build bundle never subsets fonts, and rejects the option.
       if (!bundle && !treeShakeIcons) '--no-tree-shake-icons',
+      // build bundle compiles no machine code: nothing to obfuscate.
+      if (!bundle && obfuscate) ...[
+        '--obfuscate',
+        '--split-debug-info=${symbolsDir(project)}',
+      ],
       if (!bundle) ...flutterArgs,
     ];
   }
@@ -463,6 +488,7 @@ class BuildInputs {
         builtins: builtins,
         flutterArgs: flutterArgs,
         treeShakeIcons: treeShakeIcons,
+        obfuscate: obfuscate,
         recorded: recorded,
       ),
       changed: [
@@ -487,4 +513,20 @@ class PatchInputs {
   Map<String, Object?>? get report => changed.isEmpty && added.isEmpty
       ? null
       : {'changed': changed, 'added': added};
+}
+
+/// The symbols of an obfuscated build, from where `flutter build` wrote
+/// them ([BuildInputs.symbolsDir]) into its output: without them the stack
+/// traces of that host or patch cannot be read.
+Future<void> copySymbols(String from, String to) async {
+  final source = Directory(from);
+  require(
+    await source.exists() && !await source.list().isEmpty,
+    'BUILD_STEP_FAILED',
+    'The obfuscated build wrote no symbols',
+  );
+  await Directory(to).create(recursive: true);
+  await for (final entry in source.list(followLinks: false)) {
+    if (entry is File) await entry.copy(p.join(to, p.basename(entry.path)));
+  }
 }

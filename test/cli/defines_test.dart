@@ -231,7 +231,7 @@ void main() {
         '--target-platform=android-arm',
         '--split-per-abi',
         '--no-pub',
-        '--obfuscate',
+        // --obfuscate is build's own option; where the symbols go is not.
         '--split-debug-info=symbols',
         '--enable-experiment=x',
         '--track-widget-creation',
@@ -405,6 +405,95 @@ void main() {
           target: 'lib/x.dart',
         ),
         _fails('PATCH_BASELINE_INCOMPATIBLE'),
+      );
+    });
+
+    test('an obfuscated host is schema 3, and its patches are obfuscated '
+        'with symbols of their own', () async {
+      final obfuscated = BuildInputs(
+        target: 'lib/main.dart',
+        defines: const {},
+        builtins: const {'FLUTTER_BUILD_NUMBER': '45'},
+        obfuscate: true,
+      );
+      final recorded = jsonDecode(jsonEncode(obfuscated.toJson())) as Map;
+      expect(recorded['schema'], 3);
+      expect(recorded['obfuscate'], true);
+      final read = BuildInputs.read(
+        {'build_inputs': recorded},
+        flavor: 'default',
+        target: 'lib/main.dart',
+      );
+      expect(read.obfuscate, isTrue);
+      expect(read.treeShakeIcons, isTrue);
+      expect(await read.flutterOptions(dir.path), [
+        '--build-number',
+        '45',
+        '--obfuscate',
+        '--split-debug-info=${BuildInputs.symbolsDir(dir.path)}',
+      ]);
+      // build bundle compiles no machine code.
+      expect(await read.flutterOptions(dir.path, bundle: true), [
+        '--build-number',
+        '45',
+      ]);
+      // Whole icon fonts and obfuscation together.
+      final both = BuildInputs.read(
+        {
+          'build_inputs': jsonDecode(
+            jsonEncode(
+              BuildInputs(
+                target: 'lib/main.dart',
+                defines: const {},
+                builtins: const {},
+                treeShakeIcons: false,
+                obfuscate: true,
+              ).toJson(),
+            ),
+          ) as Map,
+        },
+        flavor: 'default',
+        target: 'lib/main.dart',
+      );
+      expect(both.obfuscate, isTrue);
+      expect(both.treeShakeIcons, isFalse);
+      // A record that says schema 3 without obfuscation is not one of ours.
+      expect(
+        () => BuildInputs.read(
+          {
+            'build_inputs': {...obfuscated.toJson(), 'obfuscate': false},
+          },
+          flavor: 'default',
+          target: 'lib/main.dart',
+        ),
+        _fails('PATCH_BASELINE_INCOMPATIBLE'),
+      );
+      // An unobfuscated host stays as it was recorded before.
+      expect(
+        BuildInputs(
+          target: 'lib/main.dart',
+          defines: const {},
+          builtins: const {},
+        ).toJson().containsKey('obfuscate'),
+        isFalse,
+      );
+    });
+
+    test('the symbols of an obfuscated build go into its output', () async {
+      final from = Directory(BuildInputs.symbolsDir(dir.path));
+      final to = p.join(dir.path, 'out', 'symbols');
+      await expectLater(
+        copySymbols(from.path, to),
+        _fails('BUILD_STEP_FAILED'),
+        reason: 'an obfuscated build that wrote no symbols is not complete',
+      );
+      await File(p.join(from.path, 'app.android-arm64.symbols'))
+          .create(recursive: true)
+          .then((f) => f.writeAsString('symbols'));
+      await copySymbols(from.path, to);
+      expect(
+        await File(p.join(to, 'app.android-arm64.symbols')).readAsString(),
+        'symbols',
       );
     });
 

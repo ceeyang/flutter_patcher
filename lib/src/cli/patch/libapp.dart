@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../core.dart';
 import '../build/bootstrap.dart';
+import '../build/defines.dart';
 import '../build/host_policy.dart';
 import '../build/pipeline.dart';
 import '../build/runtime_package.dart';
@@ -131,6 +132,9 @@ class LibappProducer implements CodeProducer {
         hostFiles: hostFiles ?? const {},
         wholeFamilies: true,
       ),
+      symbols: run.inputs.obfuscate
+          ? BuildInputs.symbolsDir(run.project)
+          : null,
     );
   }
 }

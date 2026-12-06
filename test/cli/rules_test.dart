@@ -76,6 +76,109 @@ void main() {
         rejects('PATCH_NATIVE_CHANGE'),
       );
     });
+    test('an SO patch carries a plugin whose native side is unchanged', () {
+      Map<String, Object?> plugin(
+        String version, {
+        String kt = 'a',
+        String decl = 'd',
+        String tree = 't',
+      }) => {
+        'native': true,
+        'version': version,
+        'plugin_sha256': decl,
+        'outside_lib_sha256': tree,
+        'native_files': {'android/src/main/A.kt': kt},
+      };
+      const app = {
+        'app': {'native_files': {}},
+      };
+      final before = {...app, 'plugin': plugin('1')};
+      PatchFacts compare(Map now, [String strategy = 'so', Map? old]) {
+        final f = facts(strategy);
+        compareInputs({...app, ...now}, old ?? before, 'app', f);
+        return f;
+      }
+
+      // Only its Dart code changed: libapp.so is rebuilt with it.
+      final upgraded = compare({'plugin': plugin('2')});
+      expect(upgraded.nativeDependencies, isEmpty);
+      expect(upgraded.changed, ['dependency:plugin']);
+      // Its Android code changed.
+      expect(compare({'plugin': plugin('2', kt: 'b')}).nativeDependencies, [
+        'plugin',
+      ]);
+      // What the generated registrant is made from changed.
+      expect(compare({'plugin': plugin('2', decl: 'e')}).nativeDependencies, [
+        'plugin',
+      ]);
+      // A file outside lib/ and android/ changed: an FFI plugin's src/, a
+      // Rust crate, a pigeon definition.
+      expect(compare({'plugin': plugin('2', tree: 'u')}).nativeDependencies, [
+        'plugin',
+      ]);
+      // A bytecode host keeps a plugin's Dart code in the host: still native.
+      expect(compare({'plugin': plugin('2')}, 'bytecode').nativeDependencies, [
+        'plugin',
+      ]);
+      // A host that did not record one of the digests cannot tell.
+      for (final key in ['plugin_sha256', 'outside_lib_sha256']) {
+        final unrecorded = {
+          ...app,
+          'plugin': {...plugin('1')}..remove(key),
+        };
+        expect(
+          compare({'plugin': plugin('2')}, 'so', unrecorded).nativeDependencies,
+          ['plugin'],
+          reason: key,
+        );
+      }
+      // A new plugin with nothing for Android (a desktop one) is Dart alone.
+      final desktop = {
+        'native': true,
+        'version': '1',
+        'plugin_sha256': 'w',
+        'outside_lib_sha256': 'x',
+        'native_files': {'windows/p.cpp': 'c'},
+      };
+      final added = compare({'plugin': plugin('1'), 'desktop': desktop});
+      expect(added.nativeDependencies, isEmpty);
+      expect(added.changed, ['dependency:desktop']);
+      // A new plugin with Android code needs a host that has it.
+      expect(
+        compare({'plugin': plugin('1'), 'other': plugin('1')})
+            .nativeDependencies,
+        ['other'],
+      );
+    });
+    test('digests recorded on one side alone are no change', () {
+      // A host built before they were recorded, patched after.
+      final f = facts();
+      final plugin = {
+        'native': true,
+        'version': '1',
+        'native_files': {'android/A.kt': 'a'},
+      };
+      expect(
+        compareInputs(
+          {
+            'app': {'native_files': {}},
+            'plugin': {
+              ...plugin,
+              'plugin_sha256': 'd',
+              'outside_lib_sha256': 't',
+            },
+          },
+          {
+            'app': {'native_files': {}},
+            'plugin': plugin,
+          },
+          'app',
+          f,
+        ),
+        isFalse,
+      );
+      expect(f.nativeDependencies, isEmpty);
+    });
     test('iOS patches compare only what reaches the iOS build', () {
       Map<String, dynamic> app(Map<String, String> files) => {
         'app': {'native': false, 'version': '1', 'native_files': files},

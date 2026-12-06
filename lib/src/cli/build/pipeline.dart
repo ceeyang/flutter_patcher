@@ -79,6 +79,9 @@ class BuildRequest {
   /// False with `--no-tree-shake-icons` ([BuildInputs.treeShakeIcons]).
   final bool treeShakeIcons;
 
+  /// True with `--obfuscate` ([BuildInputs.obfuscate]).
+  final bool obfuscate;
+
   /// What an Android host is packaged as; the host is the same either way.
   final AndroidPackage package;
 
@@ -98,6 +101,7 @@ class BuildRequest {
     this.defines = const {},
     this.flutterArgs = const [],
     this.treeShakeIcons = true,
+    this.obfuscate = false,
     this.package = AndroidPackage.apk,
   });
   Future<void> validate() async {
@@ -187,6 +191,7 @@ class BuildPipeline {
         defines: request.defines,
         flutterArgs: request.flutterArgs,
         treeShakeIcons: request.treeShakeIcons,
+        obfuscate: request.obfuscate,
         sdk: await sdkDefines(managed),
         flavor: request.flavor,
         buildName: await buildName(project),
@@ -605,7 +610,7 @@ class BuildPipeline {
     );
     _requireOutsideSdk(request.output);
     final work = await RunWork.create(p.join(cache, 'builds/run'));
-    final workspace = BuildWorkspace(work);
+    final workspace = BuildWorkspace(await RunWork.soProject(cache));
     var phase = 'prepare';
     final run = runner(work, () => phase);
     try {
@@ -724,6 +729,7 @@ class BuildPipeline {
         apk,
         report,
         'app-release.${request.package.extension}',
+        symbols: inputs.obfuscate ? BuildInputs.symbolsDir(project) : null,
       );
       await RunWork.finish(work);
       return {...report, 'output': p.absolute(request.output)};
@@ -921,11 +927,15 @@ class BuildPipeline {
     BuildRequest request,
     String apk,
     Map<String, dynamic> report,
-    String name,
-  ) async {
+    String name, {
+    String? symbols,
+  }) async {
     final staging = temporaryName(p.absolute(request.output));
     await Directory(staging).create(recursive: true);
     await File(apk).copy(p.join(staging, name));
+    if (symbols != null) {
+      await copySymbols(symbols, p.join(staging, 'symbols'));
+    }
     await writeObject(p.join(staging, 'build.json'), report);
     require(
       !await Directory(request.output).exists(),

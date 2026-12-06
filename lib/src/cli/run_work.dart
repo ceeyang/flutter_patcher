@@ -24,6 +24,22 @@ class RunWork {
     return work;
   }
 
+  /// Where every SO run under [cache] copies and builds the project.
+  ///
+  /// Flutter compiles two libraries of no package (the bootstrap entry and
+  /// its own plugin registrant) under their file URIs, so libapp.so carries
+  /// the directory it was built in. A host's build and the rebuilds its
+  /// patches are must therefore happen in one directory, or no rebuild
+  /// equals the host's libapp.so and an unchanged project still makes a
+  /// patch. Runs hold the cache lock, so they never share it at once.
+  static Future<String> soProject(String cache) async {
+    final dir = Directory(p.join(cache, 'so', 'work'));
+    await rejectLinks(dir.path);
+    if (await dir.exists()) await dir.deleteRetry(recursive: true);
+    await dir.create(recursive: true);
+    return dir.path;
+  }
+
   /// The run succeeded: its evidence is no longer needed. A file another
   /// process still holds leaves the rest to a later [prune].
   static Future<void> finish(String work) async {

@@ -101,7 +101,16 @@ Future<int> buildCommand(ArgResults args) async {
       defines: defines,
       flutterArgs: flutterArgs,
       treeShakeIcons: args.flag('tree-shake-icons'),
+      obfuscate: args.flag('obfuscate'),
       package: package,
+    );
+    // A bytecode patch calls the host's code by name; an SO patch replaces
+    // libapp.so whole, so its names are its own.
+    require(
+      !args.flag('obfuscate') || policy.fields['strategy'] == 'so',
+      'BUILD_CONFIG_INVALID',
+      '--obfuscate is for SO hosts (--strategy so): a bytecode patch finds '
+          'the code of the host by its names.',
     );
     require(
       request.platform == platform,
