@@ -774,6 +774,72 @@ void main() {
       await store.obtain('engine-armeabi-v7a', sdk);
       expect(network.requests, count);
     });
+    group('the index', () {
+      const v7aTag = 'engine-armeabi-v7a-3.47.2-930ce683';
+      Map version() => index['flutter']['3.47.2'] as Map;
+      void listV7a() => (version()['releases'] as Map)[v7aTag] = {
+        'kind': 'engine-armeabi-v7a',
+        'manifest_sha256': digest(fixture.v7a()),
+      };
+      // Untyped, like a decoded index, so any value can be planted.
+      setUp(
+        () => index = jsonDecode(jsonEncode(index)) as Map<String, dynamic>,
+      );
+
+      test('lists further ABIs\' engines under current_abis', () async {
+        // CLIs up to 1.1.3 fail on an unknown kind in `current`, but never
+        // read `current_abis` and ignore unknown rows of `releases`.
+        listV7a();
+        version()['current_abis'] = {'engine-armeabi-v7a': v7aTag};
+        await store.selectCurrent(sdk.version);
+        expect(
+          store.selected.keys,
+          unorderedEquals(['engine', 'engine-armeabi-v7a', 'tools']),
+        );
+        expect(store.selected['engine-armeabi-v7a']!.tag, v7aTag);
+        expect(store.selected['engine']!.tag, engineTag);
+        served = fixture.v7a();
+        final got = await store.obtain('engine-armeabi-v7a', sdk);
+        expect(got['files'][0]['abi'], 'armeabi-v7a');
+      });
+      test('skips a current kind this CLI does not know', () async {
+        const future = 'engine-riscv64-3.47.2-12345678';
+        (version()['releases'] as Map)[future] = {
+          'kind': 'engine-riscv64',
+          'manifest_sha256': 'b' * 64,
+        };
+        (version()['current'] as Map)['engine-riscv64'] = future;
+        version()['current_abis'] = {'engine-riscv64': future};
+        await store.selectCurrent(sdk.version);
+        expect(store.selected.keys, unorderedEquals(['engine', 'tools']));
+        await store.obtain('engine', sdk);
+      });
+      test('rejects a current_abis release it does not list', () async {
+        version()['current_abis'] = {'engine-armeabi-v7a': v7aTag};
+        await expectLater(
+          store.selectCurrent(sdk.version),
+          throwsA(failure('ENGINE_MANIFEST_INVALID')),
+        );
+        // Listed, but of another kind.
+        (version()['releases'] as Map)[v7aTag] = {
+          'kind': 'engine',
+          'manifest_sha256': digest(fixture.v7a()),
+        };
+        await expectLater(
+          store.selectCurrent(sdk.version),
+          throwsA(failure('ENGINE_MANIFEST_INVALID')),
+        );
+        version()['current_abis'] = ['engine-armeabi-v7a'];
+        listV7a();
+        await expectLater(
+          store.selectCurrent(sdk.version),
+          throwsA(failure('ENGINE_MANIFEST_INVALID')),
+        );
+        version()['current_abis'] = {'engine-armeabi-v7a': v7aTag};
+        await store.selectCurrent(sdk.version);
+        expect(store.selected['engine-armeabi-v7a']!.tag, v7aTag);
+      });
+    });
     test('a baseline\'s releases need no index', () async {
       store.select([ArtifactRelease(toolsTag(), digest(fixture.tools))]);
       await store.obtain('tools', sdk);

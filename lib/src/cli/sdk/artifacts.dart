@@ -492,6 +492,9 @@ class ArtifactRelease {
     r'^(engine-armeabi-v7a|engine-ios|engine|tools)-(\d+\.\d+\.\d+)-[0-9a-f]{8}$',
   );
 
+  /// The release kinds this CLI knows.
+  static const kinds = {'engine', 'engine-armeabi-v7a', 'engine-ios', 'tools'};
+
   /// [value] as a baseline records it ([toJson]).
   factory ArtifactRelease.fromJson(Object? value) {
     require(
@@ -611,12 +614,20 @@ class ArtifactStore {
           '${(flutter.keys.toList()..sort()).join(', ')}',
     );
     final releases = entry['releases'] as Map;
+    // `current_abis` names the engines of further Android ABIs. They stay out
+    // of `current`, every kind of which CLIs up to 1.1.3 must know. A kind
+    // this CLI does not know is skipped, so a later one never breaks it.
+    final abis = entry['current_abis'];
     select([
-      for (final e in (entry['current'] as Map).entries)
-        ArtifactRelease(
-          e.value as String,
-          (releases[e.value] as Map)['manifest_sha256'] as String,
-        ),
+      for (final e in [
+        ...(entry['current'] as Map).entries,
+        if (abis is Map) ...abis.entries,
+      ])
+        if (ArtifactRelease.kinds.contains(e.key))
+          ArtifactRelease(
+            e.value as String,
+            (releases[e.value] as Map)['manifest_sha256'] as String,
+          ),
     ]);
   }
 
@@ -661,18 +672,22 @@ class ArtifactStore {
     return value;
   }
 
-  /// Every version's current release of a kind is a listed release of it.
+  /// Every version's current release of a kind (in `current` or
+  /// `current_abis`) is a listed release of it.
   static void _checkIndex(Map<String, dynamic> value) {
     bool version(MapEntry entry) {
       final row = entry.value;
       if (row is! Map || !versionPattern.hasMatch('${entry.key}')) return false;
       final current = row['current'], releases = row['releases'];
+      final abis = row['current_abis'];
+      bool listed(Map map) => map.entries.every((e) {
+        final release = (releases as Map)[e.value];
+        return release is Map && release['kind'] == e.key;
+      });
       return current is Map &&
           releases is Map &&
-          current.entries.every((e) {
-            final release = releases[e.value];
-            return release is Map && release['kind'] == e.key;
-          });
+          listed(current) &&
+          (abis == null || (abis is Map && listed(abis)));
     }
 
     final flutter = value['flutter'];
