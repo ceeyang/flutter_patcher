@@ -620,6 +620,7 @@ void main() {
     late Map<String, dynamic> index;
     var omitSnapshot = false;
     var corruptSnapshot = false;
+    Map<String, dynamic>? served;
     List<int> manifestBytes(Map<String, dynamic> m) =>
         utf8.encode(jsonEncode(m));
     String digest(Map<String, dynamic> m) =>
@@ -650,6 +651,7 @@ void main() {
     setUp(() async {
       omitSnapshot = false;
       corruptSnapshot = false;
+      served = null;
       index = indexOf();
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((request) async {
@@ -657,7 +659,7 @@ void main() {
         List<int>? body;
         if (name == 'index.json') body = utf8.encode(jsonEncode(index));
         if (name == 'engine.manifest.json') {
-          body = manifestBytes(fixture.engine);
+          body = manifestBytes(served ?? fixture.engine);
         }
         if (name == 'tools.manifest.json') body = manifestBytes(fixture.tools);
         body ??= fixture.bytes[name];
@@ -755,6 +757,23 @@ void main() {
         );
       },
     );
+    test('a v7a engine release is served as engine.manifest.json', () async {
+      final manifest = served = fixture.v7a();
+      const tag = 'engine-armeabi-v7a-3.47.2-930ce683';
+      store.select([ArtifactRelease(tag, digest(manifest))]);
+      final got = await store.obtain('engine-armeabi-v7a', sdk);
+      expect(got['files'][0]['abi'], 'armeabi-v7a');
+      expect(
+        File(
+          store.file(sdk, 'engine-armeabi-v7a', 'engine.manifest.json'),
+        ).existsSync(),
+        isTrue,
+      );
+      // Cached: a second obtain makes no request.
+      final count = network.requests;
+      await store.obtain('engine-armeabi-v7a', sdk);
+      expect(network.requests, count);
+    });
     test('a baseline\'s releases need no index', () async {
       store.select([ArtifactRelease(toolsTag(), digest(fixture.tools))]);
       await store.obtain('tools', sdk);

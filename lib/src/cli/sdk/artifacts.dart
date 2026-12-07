@@ -693,7 +693,10 @@ class ArtifactStore {
       'Flutter ${sdk.version} has no published $kind release.',
     );
     final directory = _directory(release!, sdk);
-    final manifestName = '$kind.manifest.json';
+    // The builder publishes every Android engine's manifest under one name.
+    final manifestName = AndroidAbi.ofEngineKind(kind) != null
+        ? 'engine.manifest.json'
+        : '$kind.manifest.json';
     await rejectLinks(directory);
     Future<Map<String, dynamic>> verified(String root) async {
       final file = p.join(root, manifestName);
