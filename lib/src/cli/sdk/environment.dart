@@ -812,3 +812,28 @@ Future<Archive> verifyAndroidEngine(
   }
   return archive;
 }
+
+/// Checks the engine of each ABI the Android package at [path] carries
+/// against that ABI's engine release, from [engineOf] (which fails when
+/// none is available); returns those ABIs. A package with no known ABI is
+/// checked for arm64-v8a's, as it always was.
+Future<List<AndroidAbi>> verifyAndroidEngines(
+  String path,
+  Future<Map<String, dynamic>> Function(AndroidAbi abi) engineOf,
+) async {
+  var abis = <AndroidAbi>[];
+  if (await File(path).exists()) {
+    final names = {
+      for (final f in (await readAndroidPackage(path)).files) f.name,
+    };
+    abis = [
+      for (final abi in AndroidAbi.all)
+        if (names.contains(abi.libflutter)) abi,
+    ];
+  }
+  if (abis.isEmpty) abis = [AndroidAbi.arm64];
+  await verifyAndroidEngine(path, {
+    for (final abi in abis) abi: await engineOf(abi),
+  });
+  return abis;
+}

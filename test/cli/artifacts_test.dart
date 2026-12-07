@@ -5,6 +5,7 @@ import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:flutter_patcher/src/cli/cli.dart' show apkEngineMessage;
 import 'package:flutter_patcher/src/cli/core.dart';
 import 'package:flutter_patcher/src/cli/sdk/abis.dart';
 import 'package:flutter_patcher/src/cli/sdk/artifacts.dart';
@@ -528,6 +529,84 @@ void main() {
       await expectLater(
         verifyAndroidEngine(thin.path, both),
         throwsA(failure('ENGINE_INJECTION_FAILED')),
+      );
+    });
+    test('doctor checks the engine of each ABI a package carries', () async {
+      final v7aEngine = fixture.v7a();
+      Archive library(String jar) =>
+          ZipDecoder().decodeBytes(fixture.bytes[jar]!);
+      Future<String> package(String name, List<String> jars) async {
+        final archive = Archive();
+        for (final jar in jars) {
+          archive.addFile(library(jar).files.single);
+        }
+        final file = File(p.join(temp.path, name));
+        await file.writeAsBytes(ZipEncoder().encode(archive));
+        return file.path;
+      }
+
+      const arm64Jar = 'libflutter-arm64_v8a-release.jar';
+      const v7aJar = 'libflutter-armeabi_v7a-release.jar';
+      final asked = <AndroidAbi>[];
+      Future<Map<String, dynamic>> engineOf(AndroidAbi abi) async {
+        asked.add(abi);
+        return abi == AndroidAbi.arm64 ? fixture.engine : v7aEngine;
+      }
+
+      final fat = await package('fat.apk', [arm64Jar, v7aJar]);
+      expect(await verifyAndroidEngines(fat, engineOf), [
+        AndroidAbi.arm64,
+        AndroidAbi.armeabiV7a,
+      ]);
+      expect(asked, [AndroidAbi.arm64, AndroidAbi.armeabiV7a]);
+      asked.clear();
+      final v7a = await package('v7a.apk', [v7aJar]);
+      expect(await verifyAndroidEngines(v7a, engineOf), [
+        AndroidAbi.armeabiV7a,
+      ]);
+      expect(asked, [AndroidAbi.armeabiV7a]);
+      asked.clear();
+      final arm64 = await package('arm64.apk', [arm64Jar]);
+      expect(await verifyAndroidEngines(arm64, engineOf), [AndroidAbi.arm64]);
+      expect(asked, [AndroidAbi.arm64]);
+      // A wrong v7a engine fails; so does a v7a release not available.
+      final wrong = copy(v7aEngine);
+      wrong['files'][0]['contents'][0]['sha256'] = 'f' * 64;
+      await expectLater(
+        verifyAndroidEngines(
+          fat,
+          (abi) async => abi == AndroidAbi.arm64 ? fixture.engine : wrong,
+        ),
+        throwsA(failure('ENGINE_INJECTION_FAILED')),
+      );
+      await expectLater(
+        verifyAndroidEngines(
+          fat,
+          (abi) async => abi == AndroidAbi.arm64
+              ? fixture.engine
+              : throw Failure('ENGINE_ARTIFACT_MISSING', 'none'),
+        ),
+        throwsA(failure('ENGINE_ARTIFACT_MISSING')),
+      );
+      // No engine, or no package: arm64's check, as before.
+      final empty = await package('empty.apk', const []);
+      await expectLater(
+        verifyAndroidEngines(empty, engineOf),
+        throwsA(failure('ENGINE_INJECTION_FAILED')),
+      );
+      await expectLater(
+        verifyAndroidEngines(p.join(temp.path, 'none.apk'), engineOf),
+        throwsA(failure('ENGINE_INJECTION_FAILED')),
+      );
+      expect(
+        apkEngineMessage([AndroidAbi.arm64]),
+        'The APK or app bundle arm64 engine hash matches the selected engine '
+        'manifest',
+      );
+      expect(
+        apkEngineMessage([AndroidAbi.arm64, AndroidAbi.armeabiV7a]),
+        'The APK or app bundle arm64 and armeabi-v7a engine hashes match the '
+        'selected engine manifests',
       );
     });
     test('engines of one host must share commit and patches', () {

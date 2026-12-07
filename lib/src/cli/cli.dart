@@ -333,6 +333,16 @@ Future<int> runCli(List<String> arguments) async {
   }
 }
 
+/// What doctor's passed `apk_engine` check says of the engines of [abis];
+/// arm64-v8a's alone as it always did.
+String apkEngineMessage(List<AndroidAbi> abis) {
+  final several = abis.length > 1;
+  return 'The APK or app bundle '
+      '${abis.map((abi) => abi.elfLabel).join(' and ')} engine '
+      '${several ? 'hashes match' : 'hash matches'} the selected engine '
+      'manifest${several ? 's' : ''}';
+}
+
 Future<int> doctor(ArgResults args, {bool generateInterface = false}) async {
   final checks = <Map<String, dynamic>>[];
   final watch = Stopwatch()..start();
@@ -764,12 +774,20 @@ Future<int> doctor(ArgResults args, {bool generateInterface = false}) async {
             'build.',
       );
     } else {
+      // Each ABI the package carries, against its engine release; the
+      // message names the ABIs found.
+      var verified = const [AndroidAbi.arm64];
       await check(
         'apk_engine',
-        () => verifyAndroidEngine(apk, {AndroidAbi.arm64: engine}),
-        'The APK or app bundle arm64 engine hash matches the selected engine '
-            'manifest',
+        () async => verified = await verifyAndroidEngines(
+          apk,
+          (abi) async => abi == AndroidAbi.arm64
+              ? engine
+              : await store.obtain(abi.engineKind, sdk),
+        ),
+        '',
       );
+      checks.last['message'] = apkEngineMessage(verified);
     }
     pending(
       'device',
