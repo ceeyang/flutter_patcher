@@ -6,6 +6,7 @@ import 'package:test/test.dart';
 import 'package:flutter_patcher/src/cli/core.dart';
 import 'package:flutter_patcher/src/cli/baseline/archive.dart';
 import 'package:flutter_patcher/src/cli/baseline/repository.dart';
+import 'package:flutter_patcher/src/cli/baseline/split.dart';
 import 'package:flutter_patcher/src/cli/baseline/store.dart';
 import 'package:flutter_patcher/src/cli/build/defines.dart';
 
@@ -21,6 +22,37 @@ const _inputs = {
 };
 
 void main() {
+  test('a package receipt names two or more Android ABIs, each once in '
+      'canonical order, with a fingerprint for each and no other', () {
+    final a = 'a' * 64, b = 'b' * 64;
+    bool valid(Object? abis, Object? hosts) => validPackageReceipt(
+      {'package_abis': ?abis, 'host_fingerprints': ?hosts},
+      'arm64-v8a',
+      a,
+    );
+    final both = {'arm64-v8a': a, 'armeabi-v7a': b};
+    expect(valid(null, null), isTrue);
+    expect(valid(['arm64-v8a', 'armeabi-v7a'], both), isTrue);
+    for (final (abis, hosts) in [
+      // Order, duplicates, too few, an iOS or unknown ABI.
+      (['armeabi-v7a', 'arm64-v8a'], both),
+      (['arm64-v8a', 'arm64-v8a'], {'arm64-v8a': a}),
+      (['arm64-v8a'], {'arm64-v8a': a}),
+      (['arm64-v8a', 'ios-arm64'], {'arm64-v8a': a, 'ios-arm64': b}),
+      (['arm64-v8a', 'x86_64'], {'arm64-v8a': a, 'x86_64': b}),
+      // Fingerprints of other ABIs, too few or too many.
+      (['arm64-v8a', 'armeabi-v7a'], {'arm64-v8a': a, 'x86_64': b}),
+      (['arm64-v8a', 'armeabi-v7a'], {'arm64-v8a': a}),
+      (['arm64-v8a', 'armeabi-v7a'], {...both, 'x86_64': b}),
+      // This host's fingerprint, or the keys alone.
+      (['arm64-v8a', 'armeabi-v7a'], {'arm64-v8a': b, 'armeabi-v7a': b}),
+      (['arm64-v8a', 'armeabi-v7a'], null),
+      (null, both),
+    ]) {
+      expect(valid(abis, hosts), isFalse, reason: '$abis $hosts');
+    }
+  });
+
   final f = ReleaseFixture();
   late Directory temp;
   late String input, storePath;

@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../core.dart';
 import '../build/host_policy.dart';
+import '../sdk/abis.dart';
 import 'manifest.dart';
 
 /// Schema 5 stores a baseline as two objects. The compile object holds what
@@ -46,7 +47,9 @@ const releaseReceiptKeys = {
 const packageReceiptKeys = {'package_abis', 'host_fingerprints'};
 
 /// Whether [receipt]'s package keys, if any, are a package of several
-/// hosts that has the release of [abi] with [fingerprint].
+/// hosts that has the release of [abi] with [fingerprint]: two or more
+/// Android ABIs, each once in canonical order, and a fingerprint for each
+/// of them and nothing else.
 bool validPackageReceipt(
   Map<String, dynamic> receipt,
   String abi,
@@ -54,16 +57,20 @@ bool validPackageReceipt(
 ) {
   final abis = receipt['package_abis'], hosts = receipt['host_fingerprints'];
   if (abis == null && hosts == null) return true;
-  return abis is List &&
-      abis.length > 1 &&
-      abis.every(platformOfAbi.containsKey) &&
-      abis.toSet().length == abis.length &&
+  if (abis is! List || hosts is! Map) return false;
+  final canonical = [
+    for (final known in AndroidAbi.all)
+      if (abis.contains(known.name)) known.name,
+  ];
+  return abis.length > 1 &&
+      abis.length == canonical.length &&
+      [
+        for (var i = 0; i < abis.length; i++) abis[i] == canonical[i],
+      ].every((same) => same) &&
       abis.contains(abi) &&
-      hosts is Map &&
       hosts.length == abis.length &&
-      abis.every(
-        (a) => baselineHash.hasMatch('${hosts[a]}'),
-      ) &&
+      hosts.keys.every(abis.contains) &&
+      abis.every((a) => baselineHash.hasMatch('${hosts[a]}')) &&
       hosts[abi] == fingerprint;
 }
 

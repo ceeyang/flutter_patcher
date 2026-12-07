@@ -83,6 +83,22 @@ List<String> hostCompileOptions(
       '--guard_single_target_calls,--lazy_dyn_module_tearoffs',
 ];
 
+/// The receipt's record of the artifact [releases] a package of [abis] was
+/// built with, by kind. The engine of an ABI the package does not carry,
+/// never obtained, is no part of it; an iOS host (no [abis]) lists arm64's,
+/// as it always did.
+Map<String, Map<String, String>> builtArtifacts(
+  Iterable<ArtifactRelease> releases,
+  List<AndroidAbi> abis,
+) => {
+  for (final release in releases)
+    if (AndroidAbi.ofEngineKind(release.kind) case final abi
+        when abi == null ||
+            abis.contains(abi) ||
+            (abi == AndroidAbi.arm64 && abis.isEmpty))
+      release.kind: release.toJson(),
+};
+
 /// The receipt keys of each host of a package of several (by ABI, with
 /// their [fingerprints]): the package's ABIs in canonical order and each
 /// host's fingerprint. A host alone has none, as hosts always had.
@@ -275,18 +291,10 @@ class BuildPipeline {
     this.engineJars = const {},
   }) : environment = EnvironmentBuilder(cache, commands);
 
-  /// Release receipt fields naming what [request]'s hosts were built with.
-  /// The engine of an ABI the package does not carry is no part of them;
-  /// arm64's is listed whatever the package, as it always was.
+  /// Release receipt fields naming what [request]'s hosts were built with
+  /// ([builtArtifacts]).
   Map<String, Object?> _built(BuildRequest request) => {
-    'artifacts': {
-      for (final release in releases.values)
-        if (AndroidAbi.ofEngineKind(release.kind) case final abi
-            when abi == null ||
-                abi == AndroidAbi.arm64 ||
-                request.abis.contains(abi))
-          release.kind: release.toJson(),
-    },
+    'artifacts': builtArtifacts(releases.values, request.abis),
     // What a patch may rely on at boot.
     'engine_capabilities': engine['capabilities'],
   };
