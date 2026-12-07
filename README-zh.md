@@ -27,7 +27,7 @@ flutter_patcher 是一个带命令行工具的 Flutter 插件：
 
 | 用途 | 需要 |
 |---|---|
-| Android 设备 | Android 9（API 28）或更新版本，`arm64-v8a` |
+| Android 设备 | Android 9（API 28）或更新版本，`arm64-v8a`；`armeabi-v7a` 需加 `--target-platform android-arm` |
 | iOS 设备 | iOS 13 或更新版本 |
 | `build android` | Linux x64、Windows x64 或 Apple Silicon Mac |
 | `build ios` | 装有 Xcode 的 Apple Silicon Mac |

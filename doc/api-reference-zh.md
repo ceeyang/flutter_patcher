@@ -27,7 +27,7 @@ import 'package:flutter_patcher/flutter_patcher.dart';
 | [`lastBootDiagnostic`](#lastbootdiagnostic) | 最近一次冷启动对补丁的处理结果 |
 | [`blacklist`](#blacklist) | 本机已拉黑的补丁 |
 | [`appVersionCode`](#appversioncode) | 宿主的构建号 |
-| [`deviceAbi`](#deviceabi) | 设备的主 ABI |
+| [`deviceAbi`](#deviceabi) | App 进程运行的 ABI |
 | [`rollback`](#rollback) | 删除本机已安装的补丁 |
 | [`clearBlacklist`](#clearblacklist) | 清空本机的黑名单 |
 
@@ -289,7 +289,7 @@ static Future<int?> get appVersionCode
 static Future<String> get deviceAbi
 ```
 
-设备的主 ABI：Android 上是 `Build.SUPPORTED_ABIS` 的第一项，例如 `arm64-v8a`；iOS 上是 `ios-arm64`。
+App 进程运行的 ABI，也就是它需要的宿主和补丁文件所属的 ABI：Android 上，64 位进程为 `arm64-v8a`，32 位进程为 `armeabi-v7a`；iOS 上为 `ios-arm64`。它不是设备偏好的 ABI：只含 32 位的 App 装在 64 位手机上，得到的是 `armeabi-v7a`。
 
 **异常**：无；无法读取时返回 `''`。
 

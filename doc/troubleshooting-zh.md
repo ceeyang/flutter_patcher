@@ -281,7 +281,7 @@ WARNING: BASELINE_STORE_LOCAL: this host's baseline is kept only in …; every p
 | `FLUTTER_VERSION_INVALID` | 读不到 Flutter 版本 | 运行 `flutter --version` 检查 SDK |
 | `SDK_NOT_READY` | 所选的 Flutter SDK 未初始化，或缓存不完整 | 运行一次 `flutter doctor` 后重试 |
 | `SDK_PREPARE_FAILED` | flutter_patcher 用于构建的 Flutter SDK 副本无法准备 | 检查网络和磁盘空间后重试 |
-| `ENGINE_ARTIFACT_MISSING` | 这个 Flutter 版本没有对应的 flutter_patcher 引擎，或无法下载 | 使用 Flutter 3.47.0 到 3.50.1；检查网络 |
+| `ENGINE_ARTIFACT_MISSING` | 这个 Flutter 版本没有对应的 flutter_patcher 引擎，或无法下载；用 `--target-platform android-arm` 时，该版本没有发布 `armeabi-v7a` 引擎，或该发布没有适用于本机的 `gen_snapshot` | 使用 Flutter 3.47.0 到 3.50.1；检查网络；去掉 `android-arm`，或换一台该发布支持的电脑构建 |
 | `ARTIFACT_INDEX_UNREACHABLE` | `build` 或 `patch` 无法下载制品索引，即当前引擎和工具的列表 | 检查网络后重新运行。`--offline` 使用本机缓存的索引，其中的工具可能比当前的旧 |
 | `ENGINE_ARTIFACT_MISMATCH`<br>`ARTIFACT_HASH_MISMATCH`<br>`ARTIFACT_INVALID`<br>`ENGINE_MANIFEST_INVALID`<br>`TOOLS_ARTIFACT_MISSING`<br>`TOOLS_VERSION_UNSUPPORTED`<br>`YAML_CACHE_INVALID`<br>`YAML_GENERATION_FAILED`<br>`EMBEDDING_POM_UNAVAILABLE` | 下载的引擎或工具文件不完整，或校验和不符 | 检查网络后重试；损坏的缓存条目会被隔离并重新下载 |
 | `CACHE_INVALID` | 命令使用的某个路径（缓存、项目、存储、密钥、输出或 receipt）是符号链接，或经过符号链接 | 使用真实路径 |
@@ -320,7 +320,7 @@ WARNING: BASELINE_STORE_LOCAL: this host's baseline is kept only in …; every p
 | `BUILD_BOOTSTRAP_UNAVAILABLE` | 项目没有依赖 `flutter_patcher` | 运行 `flutter pub add flutter_patcher:1.1.3` |
 | `BUILD_INPUT_CHANGED` | 构建过程中源文件发生了变化 | 重新构建，期间不要修改文件 |
 | `BUILD_STEP_FAILED` | 某个 Flutter 构建步骤失败 | 阅读 `message` 中的日志末尾和日志目录；日志含 `cannot tree shake icons fonts` 时，见[图标字体](cli-zh.md#图标字体) |
-| `BUILD_APK_INVALID`<br>`BUILD_IPA_INVALID`<br>`ENGINE_INJECTION_FAILED` | 构建出的 App 未通过校验，例如 application id 或构建号与宿主策略不同，或含有 `arm64-v8a` 以外架构的原生代码 | iOS 上检查代码签名和 `--export-method`；使用 `--host-policy` 时检查 `application_id` 和 `version_code`；含其他架构时，去掉加入 `message` 所列文件的 Gradle 设置 |
+| `BUILD_APK_INVALID`<br>`BUILD_IPA_INVALID`<br>`ENGINE_INJECTION_FAILED` | 构建出的 App 未通过校验，例如 application id 或构建号与宿主策略不同，或含有构建未要求的架构的原生代码（`--target-platform`，默认 `arm64-v8a`） | iOS 上检查代码签名和 `--export-method`；使用 `--host-policy` 时检查 `application_id` 和 `version_code`；含其他架构时，去掉加入 `message` 所列文件的 Gradle 设置 |
 | `BASELINE_RELEASE_CONFLICT` | 这个构建号已有内容不同的基线 | 见 [`BASELINE_RELEASE_CONFLICT`](#baseline_release_conflict) |
 | `BASELINE_CONTENT_CONFLICT` | 相同的源码产生了不同的构建输出 | 提交 issue |
 | `BUILD_FAILED` | 意外错误 | 阅读 `message` |

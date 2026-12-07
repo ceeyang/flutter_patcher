@@ -84,7 +84,7 @@
 
 ### 支持 x86 模拟器或 32 位 Android 设备吗？
 
-不支持。在 Android 上，App 和补丁只支持 `arm64-v8a`。
+32 位 ARM 支持，x86 不支持。用 `--target-platform android-arm` 构建 `armeabi-v7a` 宿主，或用 `--target-platform android-arm64,android-arm` 构建同时含两种架构的一个包；每种架构各是一个宿主，有各自的基线和补丁文件。这需要你的 Flutter 版本已发布 `armeabi-v7a` 引擎，见 [build](cli-zh.md#build)。只含 32 位的 APK 装在 64 位手机上，以 32 位运行，用的是 `armeabi-v7a` 宿主。x86 和 x86_64 的设备与模拟器不支持，请使用 arm64 的模拟器镜像。
 
 ### 在 Windows 上检出代码会影响 `patch` 的对比结果吗？
 

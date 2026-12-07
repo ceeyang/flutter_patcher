@@ -98,8 +98,8 @@
 | 字段 | 要求 |
 |---|---|
 | `schema` | `2`。flutter_patcher 1.0 的策略文件（`"schema": "1"`）也被接受：保留其 `fptc_key`，忽略 `root_key` 和 `keys` |
-| `strategy` | `bytecode` 或 `so`；`so` 只能与 `abi` `arm64-v8a` 搭配，因为 iOS 宿主只加载字节码 |
-| `abi` | `build android` 为 `arm64-v8a`，`build ios` 为 `ios-arm64` |
+| `strategy` | `bytecode` 或 `so`；`so` 只用于 Android 宿主，因为 iOS 宿主只加载字节码 |
+| `abi` | `build android` 为 `arm64-v8a` 或 `armeabi-v7a`，`build ios` 为 `ios-arm64`。一份策略只含一个架构；与 `--target-platform` 同用时，`abi` 必须是构建的第一个架构（`arm64-v8a` 在 `armeabi-v7a` 之前），其余架构的策略由它派生 |
 | `application_id` | App 的 application id（iOS 为 bundle id），例如 `com.example.app` |
 | `version_code` | App 的构建号，1 到 2100000000；传了 `--version-code` 时须与之相等 |
 | `flavor`、`channel` | 1 到 64 个字母、数字和 `_`，因为两者都是补丁文件名的一部分；`flavor` 须与 `--flavor` 相等（默认 `default`） |

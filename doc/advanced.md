@@ -98,8 +98,8 @@ You have the flow from the [Production Deployment Guide](production-playbook.md)
 | Field | Requirement |
 |---|---|
 | `schema` | `2`. A flutter_patcher 1.0 policy (`"schema": "1"`) is accepted: its `fptc_key` is kept, and its `root_key` and `keys` are ignored |
-| `strategy` | `bytecode` or `so`; `so` only with `abi` `arm64-v8a`, because iOS hosts load bytecode only |
-| `abi` | `arm64-v8a` for `build android`, `ios-arm64` for `build ios` |
+| `strategy` | `bytecode` or `so`; `so` only for Android hosts, because iOS hosts load bytecode only |
+| `abi` | `arm64-v8a` or `armeabi-v7a` for `build android`, `ios-arm64` for `build ios`. A policy holds one ABI; with `--target-platform`, its `abi` must be the first ABI built (`arm64-v8a` before `armeabi-v7a`), and the other ABIs get policies derived from it |
 | `application_id` | The app's application id (iOS bundle id), such as `com.example.app` |
 | `version_code` | The app's build number, from 1 to 2100000000; equal to `--version-code` when that is given |
 | `flavor`, `channel` | 1 to 64 letters, digits and `_`, because both become part of the patch file name; `flavor` equal to `--flavor` (default `default`) |

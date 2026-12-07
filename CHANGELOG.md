@@ -1,5 +1,35 @@
 > Chinese version: [CHANGELOG-zh.md](CHANGELOG-zh.md)
 
+## Unreleased
+
+This release builds, patches and publishes hosts for 32-bit ARM Android (`armeabi-v7a`) beside `arm64-v8a`.
+
+### A host can be built for 32-bit ARM Android
+
+**Added** · CLI, engine, plugin · 2026-12-08 · Unreleased
+
+- Before: a host ran on `arm64-v8a` only, and devices of other ABIs could not install the app.
+- Now: `build android --target-platform android-arm` builds an `armeabi-v7a` host, and `--target-platform android-arm64,android-arm` one package with both. The default stays `android-arm64`, and a build for it makes exactly what it made before. `build ios` rejects the option.
+- Each ABI is a host of its own: its own host policy (`abi`), fingerprint, baseline (slot `<flavor>-<versionCode>-<abi>`) and patch file (`<versionCode>-<abi>.fptc`).
+- A device runs the host of the ABI its app process runs as: a 64-bit process the `arm64-v8a` host, a 32-bit one the `armeabi-v7a` host. A package with `armeabi-v7a` only, installed on a 64-bit phone, runs as 32-bit and uses the `armeabi-v7a` host.
+- The `armeabi-v7a` engine is a separate release, `engine-armeabi-v7a`, that must be published for the Flutter version; without it `build` fails with `ENGINE_ARTIFACT_MISSING`. Releases combined in one build must come from the same engine build, or it fails with `ENGINE_MANIFEST_INVALID`. This computer needs each release's `gen_snapshot` for its operating system.
+- `patch android` patches every ABI the host has; `--target-platform` narrows it. With several ABIs the output is `<out>/<abi>/`, one complete patch output each, and stdout reports `patches_created`. One ABI keeps today's output. `--withdraw` works per ABI.
+- `publish --patch <dir>` publishes every ABI subdirectory. It checks all of them before it writes any and asks once; its `status` can be `mixed`.
+- `doctor` has a new check, `engine_armeabi_v7a`: `not_run` when the Flutter version lists no such release, and a `warning` when it fails.
+- The host keeps native code only for the ABIs you ask for; a package with another ABI still fails with `BUILD_APK_INVALID`.
+
+Docs: [build](doc/cli.md#build)
+
+### `deviceAbi` is the ABI of the app's process
+
+**Changed** · plugin · 2026-12-08 · Unreleased
+
+- Before: `FlutterPatcher.deviceAbi` returned the device's preferred ABI, the first of `Build.SUPPORTED_ABIS`.
+- Now: it returns the ABI the app's process runs as (`arm64-v8a` or `armeabi-v7a`), which decides the host and the patch file the app needs.
+- A host with several ABIs records `package_abis` and `host_fingerprints` in its release record. flutter_patcher versions before this change cannot read the baseline of such a host, so patch it with this version or newer. Hosts built for `arm64-v8a` only are unchanged.
+
+Docs: [`deviceAbi`](doc/api-reference.md#deviceabi)
+
 ## 1.1.3
 
 1.1.3 lets a bytecode patch use any code of Flutter and of the plugins its host keeps, builds an app in a pub workspace and a plugin built with Cargokit, and fixes three failures of bytecode patches.

@@ -77,7 +77,11 @@ dart run flutter_patcher build android --dart-define=API_URL=https://api.example
 dart run flutter_patcher build android --android-project-arg=store=play
 ```
 
-`build android` 生成 APK，`build appbundle` 生成 Android App Bundle。两者选项相同，生成的是同一个宿主，所以都用 `patch android` 打补丁。两种包都只含 `arm64-v8a` 的原生代码，这是宿主唯一支持的架构，其他架构的设备装不了。
+`build android` 生成 APK，`build appbundle` 生成 Android App Bundle。两者选项相同，生成的是同一个宿主，所以都用 `patch android` 打补丁。两种包只含你为之构建的架构（`--target-platform`，见下）的原生代码，架构不符的设备装不了。
+
+**32 位 ARM**：`--target-platform android-arm` 构建 `armeabi-v7a` 宿主，`--target-platform android-arm64,android-arm` 构建同时含两种架构的一个包。每种架构各是一个宿主，有各自的宿主策略（`abi`）、指纹、基线和补丁文件，见[补丁文件](#补丁文件)。设备运行的是它的 App 进程所属架构的宿主：64 位进程用 `arm64-v8a` 宿主，32 位进程用 `armeabi-v7a` 宿主。所以只含 `armeabi-v7a` 的 APK 装在 64 位手机上，以 32 位运行，用的是 `armeabi-v7a` 宿主。
+
+`armeabi-v7a` 引擎是单独的发布（`engine-armeabi-v7a`），需要为你的 Flutter 版本发布过才行。没有时，`build` 在动用 Gradle 之前就以 `ENGINE_ARTIFACT_MISSING` 失败。一次构建需要多个引擎发布时，它们必须出自同一次引擎构建，否则以 `ENGINE_MANIFEST_INVALID` 失败。本机还需要各个发布中适用于本机操作系统的 `gen_snapshot`，而某个发布可能没有（`Engine release has no gen_snapshot for host ...`）。
 
 **常用选项**
 
@@ -95,6 +99,7 @@ dart run flutter_patcher build android --android-project-arg=store=play
 |---|---|---|
 | `--strategy bytecode\|so` | 补丁策略，仅 Android；见[两种补丁策略](architecture-zh.md#两种补丁策略) | `bytecode` |
 | `--channel <name>` | 渠道，是宿主身份和补丁文件名的一部分；1 到 64 个字母、数字和 `_` | `production` |
+| `--target-platform <list>` | 仅 Android：包里含的架构，逗号分隔：`android-arm64`（`arm64-v8a`）和/或 `android-arm`（`armeabi-v7a`）。`build ios` 不接受此选项 | `android-arm64` |
 | `--application-id <id>` | application id（iOS 为 bundle id） | 从 Gradle 或 Xcode 项目读取；项目中有多个时必须传入 |
 | `--target <file>` | 入口文件 | `lib/main.dart` |
 | `--out <dir>` | 输出目录；必须不存在，这样一次构建不会覆盖另一次 | `.dart_tool/flutter_patcher/releases/<timestamp>/` |
@@ -114,6 +119,8 @@ dart run flutter_patcher build android --android-project-arg=store=play
 | `fingerprint` | 这个宿主构建的指纹 |
 | `report` | `build.json` 的路径 |
 
+含多个架构时，报告和 stdout 中还有 `abis`（构建的架构，顺序为 `arm64-v8a`、`armeabi-v7a`）和 `hosts`（每个架构各自的报告，含它的 `fingerprint`）。只构建 `android-arm64` 时，输出与以前完全一致。
+
 **警告**：输出到 stderr，构建照常完成。
 
 | 代码 | 出现条件 | 消除方法 |
@@ -126,7 +133,9 @@ dart run flutter_patcher build android --android-project-arg=store=play
 | 代码 | 出现条件 | 消除方法 |
 |---|---|---|
 | `BASELINE_RELEASE_CONFLICT` | 相同的 flavor 和构建号之前构建过，且内容不同 | 提升构建号，因为一个版本只有一份基线；内容相同时沿用已有基线 |
-| `BUILD_CONFIG_INVALID` | `pubspec.yaml` 中没有构建号、application id 不唯一、选项无效、编译期变量或 `flutter build` 选项不被接受，或 `--out` 已存在 | 按 `message` 指出的内容修正 |
+| `BUILD_CONFIG_INVALID` | `pubspec.yaml` 中没有构建号、application id 不唯一、选项无效（包括 `--target-platform` 不是 `android-arm64` 或 `android-arm`，或在 `build ios` 上使用它）、编译期变量或 `flutter build` 选项不被接受，或 `--out` 已存在 | 按 `message` 指出的内容修正 |
+| `ENGINE_ARTIFACT_MISSING` | 请求的某个架构在这个 Flutter 版本下没有已发布的引擎（`android-arm` 对应 `engine-armeabi-v7a`），或该发布没有适用于本机的 `gen_snapshot` | 去掉该架构，换用有该发布的 Flutter 版本，或换一台该发布支持的电脑构建 |
+| `ENGINE_MANIFEST_INVALID` | 请求的各架构的引擎发布出自不同的引擎构建 | 用同一次引擎构建发布这些引擎 |
 | `HOST_UNSUPPORTED` | 在 Mac 以外的电脑上运行 `build ios` | 在 Apple Silicon Mac 上构建 |
 
 ### 编译期变量和 `flutter build` 选项
@@ -169,6 +178,7 @@ dart run flutter_patcher build android --android-project-arg=store=play
 dart run flutter_patcher patch android
 dart run flutter_patcher patch ios                  # 可在任何受支持的电脑上运行
 dart run flutter_patcher patch android --withdraw
+dart run flutter_patcher patch android --target-platform android-arm   # 只处理 armeabi-v7a 宿主
 dart run flutter_patcher patch android --dart-define=API_URL=https://api2.example.com
 ```
 
@@ -178,6 +188,7 @@ dart run flutter_patcher patch android --dart-define=API_URL=https://api2.exampl
 
 - 构建号：默认为 `pubspec.yaml` 中 `version` 的构建号；用 `--version-code` 指定。
 - flavor：默认为 `default`；用 `--flavor` 指定。
+- 架构：该 flavor 和构建号的那次构建存档的每个架构（见 `build` 的 `--target-platform`）；用 `--target-platform` 可缩小范围。请求的架构没有基线时，以 `BASELINE_NOT_FOUND` 失败。
 
 以下内容沿用宿主构建时的值，`patch` 不能更改，所以没有对应的选项：策略、渠道、补丁密钥、`build` 自动设置的 `FLUTTER_*` 变量、图标字体是否裁剪，以及 `flutter build` 选项。例如修改 `pubspec.yaml` 的 `version` 后，补丁中的 `FLUTTER_BUILD_NAME` 不变。
 
@@ -187,6 +198,7 @@ dart run flutter_patcher patch android --dart-define=API_URL=https://api2.exampl
 |---|---|---|
 | `--version-code <n>` | 要打补丁的版本 | `pubspec.yaml` 中 `version` 的 `+` 之后的数字 |
 | `--flavor <name>` | 该版本的 flavor | `default` |
+| `--target-platform <list>` | 仅 Android：只处理这些架构的宿主，逗号分隔的 `android-arm64` 和/或 `android-arm` | 构建存档的所有架构 |
 | `--withdraw` | 写出撤回文件。不能与 `--target`、`--assets` 或编译期变量同时使用（`USAGE_ERROR`） | 关闭 |
 | `--dart-define <KEY=VALUE>`、`-D` | 本补丁修改或新增的编译期变量；可重复 | 宿主构建时的变量 |
 | `--dart-define-from-file <file>` | 同上，从 JSON 或 `.env` 文件读取 | 宿主构建时的变量 |
@@ -218,6 +230,8 @@ dart run flutter_patcher patch android --dart-define=API_URL=https://api2.exampl
 | `changed`、`warnings` | 仅补丁：改动了什么，以及需要留意什么 |
 | `defines` | 仅当补丁修改或新增了编译期变量：`changed` 和 `added` 列出变量名 |
 
+**多个架构**：宿主有多个架构时，每个架构在 `<out>/<abi>/` 下各有一份完整的输出（`patch.json`、补丁文件和 `patch.draft`）；stdout 输出一行 JSON，`status` 为 `patches_created`（加 `--withdraw` 时为 `withdrawals_created`），并含 `output` 和 `patches`，后者以架构为键，值是上表的字段。只有一个架构时沿用上面的布局。`so` 宿主每次运行只重新构建一次整个包，并从中读取各架构的 `libapp.so`。任何一个架构失败，命令就失败。
+
 > **注意**：签名宿主在本机没有私钥时，`patch` 仍以 `0` 退出，只是 `"file":null`。脚本中要检查 `file`，或在 CI 中设置 `FLUTTER_PATCHER_KEYS`。
 
 **警告**：补丁照常生成，但运行时有以下限制，见[能更新什么](architecture-zh.md#能更新什么)：`PATCH_NATIVE_ASSET_READER`（原生代码读到的仍是原资源）、`PATCH_BACKGROUND_ENTRY`（后台入口运行原代码）、`PATCH_RESOURCE_SIZE`（补丁资源常驻内存）。
@@ -243,6 +257,8 @@ dart run flutter_patcher publish --yes               # 不询问，直接写入
 dart run flutter_patcher publish --withdraw          # 写入撤回文件
 dart run flutter_patcher publish --patch <dir>       # 发布指定的 patch 输出，例如回到之前的补丁
 ```
+
+**多个架构**：`--patch <dir>` 也可以是多架构 `patch` 的输出，即子目录 `<abi>/` 中各有一份 `patch.json` 的目录。`publish` 先检查所有架构，全部通过才写入，只询问一次，然后发布每个架构的文件。此时 stdout 含 `status`、`patch` 和 `publications`，后者以架构为键，值是上表的字段；`status` 是各架构共有的值，各架构不同时为 `mixed`，例如一个 `published`、一个 `already_published`。
 
 **序号**：`publish` 用发布时间重新封装文件，序号按发布顺序递增，所以重新发布的旧补丁也会被设备安装。存储中文件的序号大于或等于新序号时，`publish` 不替换它。
 
@@ -384,6 +400,8 @@ dart run flutter_patcher doctor --project . --baseline-store s3://my-bucket/base
 | `--apk <file>` | 该 APK 或 App Bundle（`.aab`）中的引擎是否与所选 Flutter 版本一致 |
 | `--json` | 不改变检查内容：输出一份 JSON 报告，而不是检查清单 |
 
+doctor 还会检查 `armeabi-v7a` 引擎，检查项为 `engine_armeabi_v7a`：该发布及其 `gen_snapshot` 可用时为 `passed`，所选 Flutter 版本没有该发布时为 `not_run`，检查失败时为 `warning`（只是 `android-arm` 宿主无法构建，doctor 本身不会失败）。
+
 **输出**：stdout 每项检查输出一行 `[passed|warning|not_run|failed] <id>: <message>`，最后是 `Toolchain ready. …` 或 `Doctor failed.`。加 `--json` 时输出一个 JSON 对象：
 
 | 字段 | 值 |
@@ -451,6 +469,8 @@ dart run flutter_patcher doctor --project . --baseline-store s3://my-bucket/base
 |---|---|---|
 | 默认的 flavor 和渠道（`default`、`production`） | `<version_code>-<abi>.fptc` | `7-arm64-v8a.fptc` |
 | 其他 flavor 或渠道 | `<version_code>-<flavor>-<channel>-<abi>.fptc` | `7-paid-beta-arm64-v8a.fptc` |
+
+`<abi>` 是 `arm64-v8a`、`armeabi-v7a` 或 `ios-arm64`。同时含两种 Android 架构的包有两个宿主，因此有两个文件：`7-arm64-v8a.fptc` 和 `7-armeabi-v7a.fptc`，各对应自己的架构。每个宿主的基线位置是 `<flavor>-<version_code>-<abi>`。
 
 设备安装哪些文件，见[设备接受哪些文件](api-reference-zh.md#设备接受哪些文件)。
 

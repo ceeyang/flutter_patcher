@@ -38,7 +38,7 @@ Patches install only on apps built with `flutter_patcher build`, called **hosts*
 |---|---|
 | `application_id`, `version_code` | Application id (iOS bundle id) and build number |
 | `flavor`, `channel` | Default `default` and `production` |
-| `abi` | `arm64-v8a` or `ios-arm64` |
+| `abi` | `arm64-v8a`, `armeabi-v7a` or `ios-arm64`. An Android package built for both ABIs has one host, with one policy, per ABI |
 | `strategy` | `bytecode` or `so` |
 | `fptc_key` | The patch public key, or `-` for an unsigned host |
 
@@ -90,7 +90,7 @@ A patch file (FPTC v1) is a 146-byte header followed by the payload, a ZIP of th
 | Ed25519 signature | Proves the file was signed with the patch key; zero bytes when unsigned |
 
 - A file with an empty payload is a **withdrawal**: a device that applies it removes its patch.
-- Each host build has one file name, such as `7-arm64-v8a.fptc`, so a newer patch or a withdrawal replaces the previous file. On the device, `FlutterPatcher.patchTarget` gives the same name as `fileName`.
+- Each host build has one file name, such as `7-arm64-v8a.fptc`, so a newer patch or a withdrawal replaces the previous file. On the device, `FlutterPatcher.patchTarget` gives the same name as `fileName`. A package with several ABIs has one host, and so one file name, per ABI; the device uses the host of the ABI its process runs as (a 64-bit process `arm64-v8a`, a 32-bit one `armeabi-v7a`).
 - A file is at most 320 MiB.
 
 ## Security model

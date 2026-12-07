@@ -27,7 +27,7 @@ Changes to native code or to the Flutter version still need a store release.
 
 | For | You need |
 |---|---|
-| Android devices | Android 9 (API 28) or later, `arm64-v8a`. On Android 7 and 8 the app runs as built, without patches |
+| Android devices | Android 9 (API 28) or later, `arm64-v8a`, or `armeabi-v7a` with `--target-platform android-arm`. On Android 7 and 8 the app runs as built, without patches |
 | iOS devices | iOS 13 or later |
 | `build android` | Linux x64, Windows x64 or an Apple Silicon Mac |
 | `build ios` | An Apple Silicon Mac with Xcode |

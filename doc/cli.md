@@ -77,7 +77,11 @@ dart run flutter_patcher build android --dart-define=API_URL=https://api.example
 dart run flutter_patcher build android --android-project-arg=store=play
 ```
 
-`build android` makes an APK and `build appbundle` an Android App Bundle. They take the same options and make the same host, so `patch android` patches either. Either package carries native code for `arm64-v8a` only, the one ABI a host runs on, so devices of other ABIs cannot install it.
+`build android` makes an APK and `build appbundle` an Android App Bundle. They take the same options and make the same host, so `patch android` patches either. Either package carries native code only for the ABIs you build for (`--target-platform`, below), and a device cannot install a package without its ABI.
+
+**32-bit ARM**: `--target-platform android-arm` builds an `armeabi-v7a` host, and `--target-platform android-arm64,android-arm` one package with both. Each ABI is a host of its own, with its own host policy (`abi`), fingerprint, baseline and patch file; see [Patch files](#patch-files). A device runs the host of the ABI its app process runs as: a 64-bit process uses the `arm64-v8a` host and a 32-bit one the `armeabi-v7a` host. So an APK with `armeabi-v7a` only, installed on a 64-bit phone, runs as 32-bit and uses the `armeabi-v7a` host.
+
+The `armeabi-v7a` engine is a separate release (`engine-armeabi-v7a`) that must be published for your Flutter version. Without it, `build` fails with `ENGINE_ARTIFACT_MISSING` before any Gradle work. When one build needs several engine releases, they must come from the same engine build, or it fails with `ENGINE_MANIFEST_INVALID`. This computer also needs each release's `gen_snapshot` for its operating system, and a release can lack one (`Engine release has no gen_snapshot for host ...`).
 
 **Common options**
 
@@ -95,6 +99,7 @@ dart run flutter_patcher build android --android-project-arg=store=play
 |---|---|---|
 | `--strategy bytecode\|so` | Patch strategy, Android only; see [Two patch strategies](architecture.md#two-patch-strategies) | `bytecode` |
 | `--channel <name>` | Channel, part of the host's identity and of its patch file name; 1 to 64 letters, digits and `_` | `production` |
+| `--target-platform <list>` | Android only: the ABIs the package carries, comma-separated: `android-arm64` (`arm64-v8a`) and/or `android-arm` (`armeabi-v7a`). `build ios` rejects it | `android-arm64` |
 | `--application-id <id>` | The application id (iOS bundle id) | Read from the Gradle or Xcode project; required when that names more than one |
 | `--target <file>` | Entry file | `lib/main.dart` |
 | `--out <dir>` | Output directory; it must not exist, so that a build never overwrites another | `.dart_tool/flutter_patcher/releases/<timestamp>/` |
@@ -114,6 +119,8 @@ dart run flutter_patcher build android --android-project-arg=store=play
 | `fingerprint` | The fingerprint of this host build |
 | `report` | Path of `build.json` |
 
+With several ABIs, the report and the stdout line also hold `abis` (the ABIs built, in the order `arm64-v8a`, `armeabi-v7a`) and `hosts` (each ABI's own report, with its `fingerprint`). A build for `android-arm64` only prints exactly what it did before.
+
 **Warnings**: printed on stderr; the build completes as usual.
 
 | Code | When | Fix |
@@ -126,7 +133,9 @@ dart run flutter_patcher build android --android-project-arg=store=play
 | Code | When | Fix |
 |---|---|---|
 | `BASELINE_RELEASE_CONFLICT` | The same flavor and build number was built before with different content | Raise the build number, because a release has one baseline; identical content reuses the existing baseline |
-| `BUILD_CONFIG_INVALID` | No build number in `pubspec.yaml`, no single application id, an invalid option, a define or a `flutter build` option that is not accepted, or `--out` exists | Correct what `message` names |
+| `BUILD_CONFIG_INVALID` | No build number in `pubspec.yaml`, no single application id, an invalid option (including a `--target-platform` other than `android-arm64` and `android-arm`, or any on `build ios`), a define or a `flutter build` option that is not accepted, or `--out` exists | Correct what `message` names |
+| `ENGINE_ARTIFACT_MISSING` | A requested ABI has no published engine release for this Flutter version (`android-arm`: `engine-armeabi-v7a`), or the release has no `gen_snapshot` for this computer | Build without that ABI, use a Flutter version that has the release, or build on a computer the release supports |
+| `ENGINE_MANIFEST_INVALID` | The engine releases of the requested ABIs come from different engine builds | Publish the releases from the same engine build |
 | `HOST_UNSUPPORTED` | `build ios` on a computer other than a Mac | Build on an Apple Silicon Mac |
 
 ### Defines and `flutter build` options
@@ -168,6 +177,7 @@ Compares the current source with a released host's baseline and writes the host'
 dart run flutter_patcher patch android
 dart run flutter_patcher patch ios                  # On any supported computer
 dart run flutter_patcher patch android --withdraw
+dart run flutter_patcher patch android --target-platform android-arm   # Only the armeabi-v7a host
 dart run flutter_patcher patch android --dart-define=API_URL=https://api2.example.com
 ```
 
@@ -177,6 +187,7 @@ dart run flutter_patcher patch android --dart-define=API_URL=https://api2.exampl
 
 - Build number: the build number of `version` in `pubspec.yaml` by default; set it with `--version-code`.
 - Flavor: `default` by default; set it with `--flavor`.
+- ABIs: every ABI the build of that flavor and build number archived (see `--target-platform` of `build`); `--target-platform` narrows it. A requested ABI without a baseline fails with `BASELINE_NOT_FOUND`.
 
 These keep the host's values and cannot be changed by `patch`, so it has no options for them: the strategy, the channel, the patch key, the `FLUTTER_*` defines `build` sets itself, whether icon fonts are subset, and the `flutter build` options. For example, after you change `version` in `pubspec.yaml`, `FLUTTER_BUILD_NAME` in the patch stays the same.
 
@@ -186,6 +197,7 @@ These keep the host's values and cannot be changed by `patch`, so it has no opti
 |---|---|---|
 | `--version-code <n>` | The release to patch | The number after `+` in `version` in `pubspec.yaml` |
 | `--flavor <name>` | The release's flavor | `default` |
+| `--target-platform <list>` | Android only: patch only these ABIs' hosts, comma-separated `android-arm64` and/or `android-arm` | Every ABI the build archived |
 | `--withdraw` | Writes a withdrawal file. It cannot be combined with `--target`, `--assets` or defines (`USAGE_ERROR`) | Off |
 | `--dart-define <KEY=VALUE>`, `-D` | A define this patch changes or adds; repeatable | The host's defines |
 | `--dart-define-from-file <file>` | The same, from a JSON or `.env` file | The host's defines |
@@ -217,6 +229,8 @@ The output directory holds the patch file (named as in [Patch files](#patch-file
 | `changed`, `warnings` | For a patch only: what changed, and what to review |
 | `defines` | Only when the patch changes or adds defines: their names, in `changed` and `added` |
 
+**Several ABIs**: when the host has more than one ABI, each gets a complete output of its own in `<out>/<abi>/` (`patch.json`, the patch file and `patch.draft`), and stdout holds one JSON line with `status` `patches_created` (`withdrawals_created` with `--withdraw`), `output`, and `patches`, an object from each ABI to the fields above. One ABI keeps the layout above. A `so` host rebuilds its whole package once per run and reads every ABI's `libapp.so` from it. If one ABI fails, the command fails.
+
 > **Note**: for a signed host on a machine without its private key, `patch` still exits with `0`, with `"file":null`. Check `file` in scripts, or set `FLUTTER_PATCHER_KEYS` in CI.
 
 **Warnings**: the patch is made, with these runtime limits; see [What can be patched](architecture.md#what-can-be-patched): `PATCH_NATIVE_ASSET_READER` (native code still reads the original assets), `PATCH_BACKGROUND_ENTRY` (a background entry point runs the original code), `PATCH_RESOURCE_SIZE` (patch assets stay in memory).
@@ -242,6 +256,8 @@ dart run flutter_patcher publish --yes               # Writes without asking
 dart run flutter_patcher publish --withdraw          # Writes a withdrawal file
 dart run flutter_patcher publish --patch <dir>       # Publishes a given patch output, for example to return to an earlier patch
 ```
+
+**Several ABIs**: `--patch <dir>` can also be the output of a patch for several ABIs, a directory whose subdirectories `<abi>/` each hold a `patch.json`. `publish` checks every ABI before it writes any, asks once, and publishes each ABI's file. stdout then holds `status`, `patch` and `publications`, an object from each ABI to the fields above; `status` is the shared value, or `mixed` when the ABIs differ, for example one `published` and one `already_published`.
 
 **Sequence**: `publish` seals the file again with the publish time, so sequences rise in publish order and devices install a republished old patch too. It does not replace a file in the store whose sequence is equal or higher.
 
@@ -383,6 +399,8 @@ By default it checks only the toolchain. Each of these options adds a check:
 | `--apk <file>` | That the engine in the APK or App Bundle (`.aab`) matches the selected Flutter version |
 | `--json` | Changes no check: prints one JSON report instead of the checklist |
 
+Doctor also checks the `armeabi-v7a` engine, as the check `engine_armeabi_v7a`: `passed` when its release and `gen_snapshot` work, `not_run` when the Flutter version lists no such release, and `warning` when it fails (`android-arm` hosts cannot be built; doctor itself does not fail).
+
 **Output**: stdout holds one line per check, `[passed|warning|not_run|failed] <id>: <message>`, then `Toolchain ready. …` or `Doctor failed.`. With `--json`, stdout holds one JSON object:
 
 | Field | Value |
@@ -450,6 +468,8 @@ An unknown setting, a value of the wrong type, or a `trust` without a valid `pat
 |---|---|---|
 | Default flavor and channel (`default`, `production`) | `<version_code>-<abi>.fptc` | `7-arm64-v8a.fptc` |
 | Any other flavor or channel | `<version_code>-<flavor>-<channel>-<abi>.fptc` | `7-paid-beta-arm64-v8a.fptc` |
+
+`<abi>` is `arm64-v8a`, `armeabi-v7a` or `ios-arm64`. A package with both Android ABIs has two hosts and so two files, `7-arm64-v8a.fptc` and `7-armeabi-v7a.fptc`, each for its own ABI. The baseline slot of a host is `<flavor>-<version_code>-<abi>`.
 
 Which files a device installs is in [What a device accepts](api-reference.md#what-a-device-accepts).
 

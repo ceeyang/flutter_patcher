@@ -2,6 +2,36 @@
 
 [English](CHANGELOG.md) | **简体中文**
 
+## 未发布
+
+这个版本让宿主可以在 `arm64-v8a` 之外，为 32 位 ARM 的 Android（`armeabi-v7a`）构建、打补丁和发布。
+
+### 可以为 32 位 ARM 的 Android 构建宿主
+
+**新增** · CLI、引擎、插件 · 2026-12-08 · 未发布
+
+- 之前：宿主只能运行在 `arm64-v8a` 上，其他架构的设备装不了这个 App。
+- 现在：`build android --target-platform android-arm` 构建 `armeabi-v7a` 宿主，`--target-platform android-arm64,android-arm` 构建同时含两种架构的一个包。默认仍是 `android-arm64`，只构建它时产物与以前完全一致。`build ios` 不接受此选项。
+- 每种架构各是一个宿主：有各自的宿主策略（`abi`）、指纹、基线（位置 `<flavor>-<versionCode>-<abi>`）和补丁文件（`<versionCode>-<abi>.fptc`）。
+- 设备运行的是它的 App 进程所属架构的宿主：64 位进程用 `arm64-v8a` 宿主，32 位进程用 `armeabi-v7a` 宿主。只含 `armeabi-v7a` 的包装在 64 位手机上，以 32 位运行，用的是 `armeabi-v7a` 宿主。
+- `armeabi-v7a` 引擎是单独的发布 `engine-armeabi-v7a`，需要为该 Flutter 版本发布过；没有时 `build` 以 `ENGINE_ARTIFACT_MISSING` 失败。一次构建中合用的各个发布必须出自同一次引擎构建，否则以 `ENGINE_MANIFEST_INVALID` 失败。本机还需要各个发布中适用于本机操作系统的 `gen_snapshot`。
+- `patch android` 处理宿主含有的每个架构，可用 `--target-platform` 缩小范围。含多个架构时输出在 `<out>/<abi>/` 下，每个架构一份完整的补丁输出，stdout 报告 `patches_created`；只有一个架构时输出不变。`--withdraw` 同样按架构处理。
+- `publish --patch <dir>` 发布每个架构的子目录：先检查全部，通过后才写入，只询问一次；`status` 可能是 `mixed`。
+- `doctor` 新增检查项 `engine_armeabi_v7a`：所选 Flutter 版本没有该发布时为 `not_run`，检查失败时为 `warning`。
+- 宿主只保留你要求的架构的原生代码；包里含其他架构时仍以 `BUILD_APK_INVALID` 失败。
+
+文档：[build](doc/cli-zh.md#build)
+
+### `deviceAbi` 返回 App 进程的 ABI
+
+**变更** · 插件 · 2026-12-08 · 未发布
+
+- 之前：`FlutterPatcher.deviceAbi` 返回设备偏好的 ABI，即 `Build.SUPPORTED_ABIS` 的第一项。
+- 现在：返回 App 进程运行所用的 ABI（`arm64-v8a` 或 `armeabi-v7a`），它决定 App 需要哪个宿主和哪个补丁文件。
+- 含多个架构的宿主，其发布记录中保存了 `package_abis` 和 `host_fingerprints`。本次变更之前的 flutter_patcher 读不了这种宿主的基线，请用这个版本或更新的版本给它打补丁。只为 `arm64-v8a` 构建的宿主不受影响。
+
+文档：[`deviceAbi`](doc/api-reference-zh.md#deviceabi)
+
 ## 1.1.3
 
 1.1.3 让字节码补丁可以使用 Flutter 和宿主保留的插件的全部代码，支持 pub workspace 中的应用和用 Cargokit 构建的插件，并修复了字节码补丁的三个故障。

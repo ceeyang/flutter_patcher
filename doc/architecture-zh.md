@@ -38,7 +38,7 @@
 |---|---|
 | `application_id`、`version_code` | 包名（iOS 为 bundle id）与构建号 |
 | `flavor`、`channel` | 默认为 `default` 与 `production` |
-| `abi` | `arm64-v8a` 或 `ios-arm64` |
+| `abi` | `arm64-v8a`、`armeabi-v7a` 或 `ios-arm64`。为两种架构构建的 Android 包，每种架构各是一个宿主，各有一份策略 |
 | `strategy` | `bytecode` 或 `so` |
 | `fptc_key` | 补丁公钥；不签名宿主为 `-` |
 
@@ -90,7 +90,7 @@ iOS 宿主使用字节码，因为 iOS 不允许加载下载的机器码。Andro
 | Ed25519 签名 | 证明文件由补丁密钥签名；不签名时为全 0 |
 
 - payload 为空的文件是**撤回文件**：应用它的设备会删除当前补丁。
-- 每个宿主构建只有一个文件名，例如 `7-arm64-v8a.fptc`，所以新补丁或撤回文件会替换之前的文件。设备上 `FlutterPatcher.patchTarget` 的 `fileName` 给出同一个文件名。
+- 每个宿主构建只有一个文件名，例如 `7-arm64-v8a.fptc`，所以新补丁或撤回文件会替换之前的文件。设备上 `FlutterPatcher.patchTarget` 的 `fileName` 给出同一个文件名。含多个架构的包，每个架构各有一个宿主，也就各有一个文件名；设备用它的进程所属架构的宿主（64 位进程用 `arm64-v8a`，32 位进程用 `armeabi-v7a`）。
 - 文件最大 320 MiB。
 
 ## 安全模型

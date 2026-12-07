@@ -27,7 +27,7 @@ import 'package:flutter_patcher/flutter_patcher.dart';
 | [`lastBootDiagnostic`](#lastbootdiagnostic) | How the latest cold start handled the patch |
 | [`blacklist`](#blacklist) | Patches blacklisted on this device |
 | [`appVersionCode`](#appversioncode) | The host's build number |
-| [`deviceAbi`](#deviceabi) | The device's primary ABI |
+| [`deviceAbi`](#deviceabi) | The ABI the app process runs as |
 | [`rollback`](#rollback) | Deletes the installed patch on this device |
 | [`clearBlacklist`](#clearblacklist) | Empties this device's blacklist |
 
@@ -289,7 +289,7 @@ The host's build number: Android versionCode, iOS CFBundleVersion.
 static Future<String> get deviceAbi
 ```
 
-The device's primary ABI: on Android the first of `Build.SUPPORTED_ABIS`, such as `arm64-v8a`; on iOS `ios-arm64`.
+The ABI the app's process runs as, which is the host and the patch file it needs: on Android `arm64-v8a` in a 64-bit process and `armeabi-v7a` in a 32-bit one; on iOS `ios-arm64`. It is not the device's preferred ABI: a 32-bit-only app on a 64-bit phone gets `armeabi-v7a`.
 
 **Throws**: nothing; `''` when unreadable.
 
