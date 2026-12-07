@@ -66,8 +66,13 @@ Future<int> publishCommand(ArgResults args) async {
 /// as the patch file devices take and writes it to the project's store as
 /// `<fileName>`, replacing the file there only with a newer one. An output
 /// of a package of several hosts ([hostOutputs]) publishes each host's, in
-/// canonical ABI order, under one sequence.
-Future<Map<String, dynamic>> publication(ArgResults args) async {
+/// canonical ABI order, under one sequence: every file is sealed and checked
+/// against the store, and the publication confirmed once, before any is
+/// written. [confirm] asks the question ([confirmed]).
+Future<Map<String, dynamic>> publication(
+  ArgResults args, {
+  Future<bool> Function(ArgResults args, String question) confirm = confirmed,
+}) async {
   requireSupportedHost();
   require(
     args.rest.isEmpty,
@@ -98,15 +103,16 @@ Future<Map<String, dynamic>> publication(ArgResults args) async {
       ? sequenceNow()
       : int.tryParse(args['seq'] as String) ?? 0;
   final single = hosts.length == 1 && hosts.single == directory;
+  String abiOf(_Sealed host) => p.basename(host.directory);
 
-  /// [step] for the host of [dir]; a failure names its ABI when the output
-  /// has several hosts.
-  Future<T> each<T>(String dir, Future<T> Function() step) async {
+  /// [step] for [host]; a failure names its ABI when the output has
+  /// several hosts.
+  Future<T> each<T>(String host, Future<T> Function() step) async {
     try {
       return await step();
     } on Failure catch (e) {
       if (single) rethrow;
-      throw Failure(e.code, '${p.basename(dir)}: ${e.message}');
+      throw Failure(e.code, '${p.basename(host)}: ${e.message}');
     }
   }
 
@@ -116,30 +122,93 @@ Future<Map<String, dynamic>> publication(ArgResults args) async {
   for (final host in hosts) {
     sealed.add(await each(host, () => _seal(host, args, config, seq)));
   }
-  final Map<String, dynamic> result;
-  if (single) {
-    result = await _publish(sealed.single, args, config);
-  } else {
-    final results = <String, Map<String, dynamic>>{};
+  final cache = managedCache(null);
+  await Directory(cache).create(recursive: true);
+  final work = await RunWork.create(p.join(cache, 'publish'));
+  final results = <_Sealed, Map<String, dynamic>>{};
+  try {
+    final store = openPublishStore(
+      Uri.parse(config.store),
+      Commands(cache),
+      work,
+    );
+    // Every host is checked against the store before any file is written.
+    final checked = <_Checked>[];
     for (final host in sealed) {
-      results[p.basename(host.directory)] = await each(
+      final check = await each(
         host.directory,
-        () => _publish(host, args, config),
+        () => _check(host, store, config),
+      );
+      if (check.done != null) results[host] = check.done!;
+      checked.add(check);
+    }
+    final pending = [
+      for (final check in checked)
+        if (check.done == null) check,
+    ];
+    if (pending.isNotEmpty) {
+      final question = single
+          ? '${sealed.single.withdraw ? 'Withdraw the patch of' : 'Publish'} '
+                '${sealed.single.name} as $seq to ${config.store}?'
+          : 'Publish ${[
+              for (final check in pending)
+                check.sealed.withdraw
+                    ? 'the withdrawal ${check.sealed.name}'
+                    : check.sealed.name,
+            ].join(', ')} as $seq to ${config.store}?';
+      if (!await confirm(args, question)) {
+        for (final check in pending) {
+          results[check.sealed] = {...check.summary, 'status': 'preview', 'seq': seq};
+        }
+      } else {
+        final written = <String>[];
+        for (final check in pending) {
+          final name = check.sealed.name;
+          require(
+            await store.write(name, check.sealed.bytes, check.existing?.token),
+            'PUBLISH_CONFLICT',
+            single
+                ? '$name changed in the store while publishing; publish again.'
+                : '${abiOf(check.sealed)}: $name changed in the store while '
+                      'publishing; publish again.'
+                      '${written.isEmpty ? ' Nothing was written.' : ' Already written: ${written.join(', ')}.'}',
+          );
+          written.add(abiOf(check.sealed));
+          results[check.sealed] = {
+            ...check.summary,
+            'status': 'published',
+            'seq': seq,
+          };
+        }
+      }
+    }
+  } finally {
+    await RunWork.finish(work);
+  }
+  final storeUri = Uri.parse(config.store);
+  for (final host in sealed) {
+    if (results[host]!['status'] == 'published' &&
+        storeUri.scheme == 'file' &&
+        !config.urlIsLocal) {
+      stderr.writeln(
+        'Devices see this file once it is at ${config.url}/${host.name}: '
+        'upload ${p.join(storeUri.toFilePath(), host.name)} there.',
       );
     }
+  }
+  final Map<String, dynamic> result;
+  if (single) {
+    result = results[sealed.single]!;
+  } else {
     final statuses = {for (final r in results.values) r['status']};
     result = {
       'status': statuses.length == 1 ? statuses.single : 'mixed',
       'patch': directory,
-      'publications': results,
+      'publications': {for (final host in sealed) abiOf(host): results[host]},
     };
   }
-  final published = single
-      ? result['status'] == 'published'
-      : (result['publications'] as Map).values.any(
-          (r) => (r as Map)['status'] == 'published',
-        );
-  if (receipt != null && published) {
+  if (receipt != null &&
+      results.values.any((r) => r['status'] == 'published')) {
     await _requireNew(receipt);
     await writeObject(receipt, result);
   }
@@ -202,90 +271,71 @@ Future<_Sealed> _seal(
   return _Sealed(directory, host, withdraw, signer != null, bytes, seq);
 }
 
-/// Writes [sealed] to the project's store unless the store holds it already
-/// or a newer file of its host; asks first unless --yes.
-Future<Map<String, dynamic>> _publish(
+/// A sealed host checked against the store: what it holds of the host's
+/// file, and [done] when the store holds this one already.
+class _Checked {
+  _Checked(this.sealed, this.existing, this.summary, this.done);
+  final _Sealed sealed;
+  final StoredObject? existing;
+  final Map<String, dynamic> summary;
+  final Map<String, dynamic>? done;
+}
+
+/// Whether the store may take [sealed]: it holds this file already, or
+/// none of its host's, or an older one.
+Future<_Checked> _check(
   _Sealed sealed,
-  ArgResults args,
+  PublishStore store,
   ProjectConfig config,
 ) async {
   final name = sealed.name, host = sealed.host, seq = sealed.seq;
-  final withdraw = sealed.withdraw, directory = sealed.directory;
-  final cache = managedCache(null);
-  await Directory(cache).create(recursive: true);
-  final work = await RunWork.create(p.join(cache, 'publish'));
-  final Map<String, dynamic> result;
+  final withdraw = sealed.withdraw;
+  final existing = await store.read(name);
+  PatchHeader? current;
   try {
-    final store = openPublishStore(
-      Uri.parse(config.store),
-      Commands(cache),
-      work,
-    );
-    final existing = await store.read(name);
-    PatchHeader? current;
-    try {
-      current = existing == null ? null : PatchHeader.parse(existing.bytes);
-    } on FormatException {
-      throw Failure(
-        'PUBLISH_STORE_INVALID',
-        'The store holds $name, which is not a patch file; remove it.',
-      );
-    }
-    final summary = {
-      'action': withdraw ? 'withdraw' : 'publish',
-      'file': name,
-      'store': config.store,
-      'signed': sealed.signed,
-    };
-    if (current != null && current.fingerprint == host['fingerprint']) {
-      // A sequence changes the payload too: compare the drafts it carries.
-      final same = withdraw
-          ? current.withdrawal
-          : !current.withdrawal &&
-                sha256
-                        .convert(
-                          (await sealPatch(
-                            await PatchDraft.read(directory),
-                            seq: current.seq,
-                          )).sublist(patchHeaderSize),
-                        )
-                        .toString() ==
-                    current.payloadSha256;
-      if (same) {
-        return {...summary, 'status': 'already_published', 'seq': current.seq};
-      }
-    }
-    require(
-      current == null || seq > current.seq,
-      'PUBLISH_SEQUENCE_CONFLICT',
-      'The store holds $name numbered ${current?.seq}, which devices may '
-          'have taken already; this one would be $seq. Check this '
-          'computer\'s clock, or publish with --seq ${(current?.seq ?? 0) + 1}.',
-    );
-    if (!await confirmed(
-      args,
-      '${withdraw ? 'Withdraw the patch of' : 'Publish'} $name as $seq '
-      'to ${config.store}?',
-    )) {
-      return {...summary, 'status': 'preview', 'seq': seq};
-    }
-    require(
-      await store.write(name, sealed.bytes, existing?.token),
-      'PUBLISH_CONFLICT',
-      '$name changed in the store while publishing; publish again.',
-    );
-    result = {...summary, 'status': 'published', 'seq': seq};
-  } finally {
-    await RunWork.finish(work);
-  }
-  final store = Uri.parse(config.store);
-  if (store.scheme == 'file' && !config.urlIsLocal) {
-    stderr.writeln(
-      'Devices see this file once it is at ${config.url}/$name: upload '
-      '${p.join(store.toFilePath(), name)} there.',
+    current = existing == null ? null : PatchHeader.parse(existing.bytes);
+  } on FormatException {
+    throw Failure(
+      'PUBLISH_STORE_INVALID',
+      'The store holds $name, which is not a patch file; remove it.',
     );
   }
-  return result;
+  final summary = <String, dynamic>{
+    'action': withdraw ? 'withdraw' : 'publish',
+    'file': name,
+    'store': config.store,
+    'signed': sealed.signed,
+  };
+  if (current != null && current.fingerprint == host['fingerprint']) {
+    // A sequence changes the payload too: compare the drafts it carries.
+    final same = withdraw
+        ? current.withdrawal
+        : !current.withdrawal &&
+              sha256
+                      .convert(
+                        (await sealPatch(
+                          await PatchDraft.read(sealed.directory),
+                          seq: current.seq,
+                        )).sublist(patchHeaderSize),
+                      )
+                      .toString() ==
+                  current.payloadSha256;
+    if (same) {
+      return _Checked(sealed, existing, summary, {
+        ...summary,
+        'status': 'already_published',
+        'seq': current.seq,
+      });
+    }
+  }
+  require(
+    current == null || seq > current.seq,
+    'PUBLISH_SEQUENCE_CONFLICT',
+    'The store holds $name numbered ${current?.seq}, which devices may '
+        'have taken already; this one would be $seq. Check this '
+        'computer\'s clock, or publish with --seq ${(current?.seq ?? 0) + 1}.',
+  );
+  return _Checked(sealed, existing, summary, null);
 }
 
 Future<void> _requireNew(String path) async {

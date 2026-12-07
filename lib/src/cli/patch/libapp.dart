@@ -4,6 +4,7 @@ import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
 
 import '../core.dart';
+import '../baseline/manifest.dart';
 import '../build/bootstrap.dart';
 import '../build/defines.dart';
 import '../build/host_policy.dart';
@@ -80,6 +81,35 @@ class SoRebuilds {
   }
 }
 
+/// Each other SO host of [package] must be what a rebuild reproduces: the
+/// host of [policy] with its own ABI, built by Flutter [flutter] (engine
+/// commit [engine]) with that ABI's engine release of [engines].
+void checkSoPackage(
+  HostPackage package,
+  HostPolicy policy,
+  String flutter,
+  String engine,
+  Map<AndroidAbi, Map<String, dynamic>> engines,
+) {
+  for (final abi in package.abis) {
+    if (abi.name == policy.fields['abi']) continue;
+    final buildId = engines[abi]?['build_id'];
+    require(
+      buildId is String &&
+          soFingerprint(
+                flutter,
+                engine,
+                buildId,
+                policy.withAbi(abi.name).digest,
+              ) ==
+              package.fingerprints[abi],
+      'PATCH_BASELINE_INCOMPATIBLE',
+      'The ${abi.name} host of this package is not the one its '
+          '${abi.engineKind} release and host policy make; rebuild the host.',
+    );
+  }
+}
+
 /// An SO host's patch: the host's package rebuilt from the changed sources
 /// with the same engines, flavor, versionCode, host policies and generated
 /// entry, every ABI of it (so each libapp.so is reproduced as the host's).
@@ -125,6 +155,7 @@ class LibappProducer implements CodeProducer {
             'release.',
       );
     }
+    checkSoPackage(package, policy, _p.sdk.version, _p.sdk.engine, _p.engines);
     final android = await resolveAndroidSdk(
       _p.commands,
       _p.sdk.host,

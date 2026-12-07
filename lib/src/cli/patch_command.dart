@@ -127,6 +127,7 @@ Future<int> patchCommand(ArgResults args) async {
       requested: requested,
       byFingerprint: fingerprint != null,
     );
+    if (platform == 'android') await checkSlotHosts(slots);
     final abis = slots.keys.toList();
     final output = p.absolute(
       args['out'] as String? ??
@@ -261,7 +262,12 @@ Future<int> patchCommand(ArgResults args) async {
     );
     return 2;
   } finally {
-    await pipeline?.rebuilds.finish();
+    // Leftovers go with a later run: never in place of this one's result.
+    try {
+      await pipeline?.rebuilds.finish();
+    } on Object {
+      // Ignored.
+    }
     if (lock != null) {
       await lock.unlock();
       await lock.close();
@@ -316,6 +322,29 @@ Future<Map<String, ResolvedRelease>> resolveSlots(
   }
   if (slots.isEmpty) throw missing!;
   return slots;
+}
+
+/// Each Android slot of [slots] must be the host of its own ABI: its host
+/// policy says so ([policyOf]). A legacy baseline addressed by fingerprint
+/// alone predates every ABI but arm64-v8a, so only that slot takes one.
+Future<void> checkSlotHosts(
+  Map<String, ResolvedRelease> slots, {
+  Future<HostPolicy> Function(ResolvedRelease) policyOf = hostPolicyOf,
+}) async {
+  for (final MapEntry(key: abi, value: resolved) in slots.entries) {
+    require(
+      abi == AndroidAbi.arm64.name || resolved.format != 'legacy_fingerprint',
+      'PATCH_BASELINE_INCOMPATIBLE',
+      'No archived release-${resolved.slot}: a legacy baseline addressed by '
+          'fingerprint is an arm64-v8a host.',
+    );
+    final policy = (await policyOf(resolved)).fields['abi'];
+    require(
+      policy == abi,
+      'PATCH_BASELINE_INCOMPATIBLE',
+      'The $abi release slot holds the host of $policy; rebuild the host.',
+    );
+  }
 }
 
 /// The Android ABIs of every package [slots]' hosts were built in, in

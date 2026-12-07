@@ -228,6 +228,50 @@ void main() {
     expect(Directory(p.join(f.temp.path, 'rebuild')).existsSync(), isFalse);
   });
 
+  test('a rebuild reproduces every sibling host of the package', () async {
+    final v7a = policy(change: {'abi': 'armeabi-v7a'});
+    final m = base.metadata();
+    final flutter = m['flutter_version'] as String;
+    final engine = m['engine_commit'] as String;
+    final buildId = m['build_id'] as String;
+    String fp(HostPolicy host, [String? id]) =>
+        soFingerprint(flutter, engine, id ?? buildId, host.digest);
+    final engines = {
+      AndroidAbi.arm64: {'build_id': buildId},
+      AndroidAbi.armeabiV7a: {'build_id': buildId},
+    };
+    HostPackage package(String v7aFingerprint) => HostPackage(
+      [AndroidAbi.arm64, AndroidAbi.armeabiV7a],
+      {AndroidAbi.arm64: fp(policy()), AndroidAbi.armeabiV7a: v7aFingerprint},
+    );
+    checkSoPackage(package(fp(v7a)), policy(), flutter, engine, engines);
+    checkSoPackage(package(fp(v7a)), v7a, flutter, engine, engines);
+    for (final other in [
+      // Another policy than the slot's with its ABI.
+      fp(policy(change: {'abi': 'armeabi-v7a', 'channel': 'beta'})),
+      // Another engine release of armeabi-v7a.
+      fp(v7a, '22222222-2222-4222-8222-222222222222'),
+    ]) {
+      expect(
+        () => checkSoPackage(package(other), policy(), flutter, engine, engines),
+        throwsA(
+          isA<Failure>().having(
+            (f) => f.code,
+            'code',
+            'PATCH_BASELINE_INCOMPATIBLE',
+          ),
+        ),
+      );
+    }
+    expect(
+      () => checkSoPackage(package(fp(v7a)), policy(), flutter, engine, {
+        ...engines,
+        AndroidAbi.armeabiV7a: {'build_id': '22222222-2222-4222-8222-222222222222'},
+      }),
+      throwsA(isA<Failure>()),
+    );
+  });
+
   test('a failed rebuild is not reused', () async {
     final rebuilds = SoRebuild(p.join(f.temp.path, 'one'));
     await expectLater(

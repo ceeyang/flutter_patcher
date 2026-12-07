@@ -312,6 +312,83 @@ void main() {
       }
     });
 
+    test('a store conflict of one host writes no other host\'s file', () async {
+      final dir = await fatOutput();
+      final v7a = File(p.join(store, '7-armeabi-v7a.fptc'));
+      final module = File(p.join(root.path, 'older.bc'))
+        ..writeAsStringSync('older');
+      final older = await packPatch(
+        kind: 'bytecode',
+        code: module.path,
+        metadata: {'fingerprint': fingerprint, 'module_id': 9, 'tier': 'lean'},
+      );
+      v7a
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(await sealPatch(older, seq: 10));
+      await expectLater(
+        publish(['--patch', dir, '--yes', '--seq', '5']),
+        throwsA(
+          isA<Failure>()
+              .having((f) => f.code, 'code', 'PUBLISH_SEQUENCE_CONFLICT')
+              .having((f) => f.message, 'message', startsWith('armeabi-v7a: ')),
+        ),
+      );
+      expect(File(p.join(store, '7-arm64-v8a.fptc')).existsSync(), isFalse);
+      expect(PatchHeader.parse(v7a.readAsBytesSync()).seq, 10);
+    });
+
+    test('asks once for every file, and writes none on no', () async {
+      final dir = await fatOutput();
+      final questions = <String>[];
+      Future<Map<String, dynamic>> ask(bool answer) => publication(
+        publishOptions().parse([
+          '--project',
+          project,
+          '--patch',
+          dir,
+          '--seq',
+          '5',
+        ]),
+        confirm: (args, question) async {
+          questions.add(question);
+          return answer;
+        },
+      );
+      final previewed = await ask(false);
+      expect(questions, hasLength(1));
+      expect(questions.single, contains('7-arm64-v8a.fptc'));
+      expect(questions.single, contains('7-armeabi-v7a.fptc'));
+      expect(previewed['status'], 'preview');
+      expect(Directory(store).existsSync() && Directory(store).listSync().isNotEmpty, isFalse);
+      questions.clear();
+      final published = await ask(true);
+      expect(questions, hasLength(1));
+      expect(published['status'], 'published');
+      expect(File(p.join(store, '7-arm64-v8a.fptc')).existsSync(), isTrue);
+      expect(File(p.join(store, '7-armeabi-v7a.fptc')).existsSync(), isTrue);
+    });
+
+    test('a host alone is asked as always', () async {
+      final questions = <String>[];
+      await publication(
+        publishOptions().parse([
+          '--project',
+          project,
+          '--patch',
+          await output(),
+          '--seq',
+          '5',
+        ]),
+        confirm: (args, question) async {
+          questions.add(question);
+          return false;
+        },
+      );
+      expect(questions, [
+        'Publish $name as 5 to ${Uri.directory(store)}?',
+      ]);
+    });
+
     test(
       'one host without its key here fails as a host alone does, and '
       'publishes nothing',

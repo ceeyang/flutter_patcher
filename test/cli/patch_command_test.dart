@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'package:flutter_patcher/src/cli/baseline/resolve.dart';
+import 'package:flutter_patcher/src/cli/build/host_policy.dart';
 import 'package:flutter_patcher/src/cli/core.dart';
 import 'package:flutter_patcher/src/cli/keys/bundle.dart';
 import 'package:flutter_patcher/src/cli/patch/package.dart';
@@ -272,6 +273,48 @@ void main() {
         return slot(abi);
       }, byFingerprint: true);
       expect(calls, ['arm64-v8a']);
+    });
+
+    test('each slot is the host of its own ABI', () async {
+      HostPolicy of(String abi) => HostPolicy({
+        'schema': '2',
+        'application_id': 'com.example.app',
+        'version_code': '12',
+        'channel': 'beta',
+        'flavor': 'paid',
+        'abi': abi,
+        'strategy': 'bytecode',
+        'fptc_key': '-',
+      });
+      Future<HostPolicy> own(ResolvedRelease r) async => of(r.abi);
+      await checkSlotHosts({
+        'arm64-v8a': slot('arm64-v8a'),
+        'armeabi-v7a': slot('armeabi-v7a'),
+      }, policyOf: own);
+      // A legacy baseline found by fingerprint under the v7a slot is an
+      // arm64 host.
+      ResolvedRelease legacy(String abi) => ResolvedRelease(
+        format: 'legacy_fingerprint',
+        flavor: 'paid',
+        versionCode: '12',
+        abi: abi,
+        fingerprint: 'a' * 64,
+        compileRoot: '',
+        releaseRoot: '',
+        compile: const {'build_id': 'x'},
+        receipt: const {},
+      );
+      await checkSlotHosts({'arm64-v8a': legacy('arm64-v8a')}, policyOf: own);
+      await expectLater(
+        checkSlotHosts({'armeabi-v7a': legacy('armeabi-v7a')}, policyOf: own),
+        fails('PATCH_BASELINE_INCOMPATIBLE'),
+      );
+      await expectLater(
+        checkSlotHosts({
+          'armeabi-v7a': slot('armeabi-v7a'),
+        }, policyOf: (_) async => of('arm64-v8a')),
+        fails('PATCH_BASELINE_INCOMPATIBLE'),
+      );
     });
 
     test('a package records its ABIs and fingerprints; a host alone is its '
