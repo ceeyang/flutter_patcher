@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../core.dart';
+import 'abis.dart';
 import 'host.dart';
 
 final hex40 = RegExp(r'^[0-9a-f]{40}$');
@@ -247,20 +248,22 @@ void checkManifest(Map<String, dynamic> value, String kind, SdkIdentity sdk) {
   const hash = _hash;
   // Engine schema 2 lists one gen_snapshot per build host; schema 1
   // releases carry only linux-x64. Tools manifests stay at schema 1.
+  final abi = AndroidAbi.ofEngineKind(kind);
+  final isEngine = abi != null;
   final schema = value['schema'];
   valid(
-    schema is int && (schema == 1 || (kind == 'engine' && schema == 2)),
+    schema is int && (schema == 1 || (isEngine && schema == 2)),
     'Unknown $kind manifest schema.',
   );
   _checkSource(value, kind, sdk, valid);
   final files = value['files'];
-  final expected = kind == 'engine'
+  final expected = isEngine
       ? {
-          'engine': 'libflutter-arm64_v8a-release.jar',
+          'engine': abi.engineJar,
           'embedding': 'flutter_embedding_release.jar',
         }
       : {'tools': 'flutter_patcher_tools-${sdk.version}.dill'};
-  final missing = kind == 'engine'
+  final missing = isEngine
       ? 'ENGINE_ARTIFACT_MISSING'
       : 'TOOLS_ARTIFACT_MISSING';
   valid(files is List, 'Invalid file list.');
@@ -277,7 +280,7 @@ void checkManifest(Map<String, dynamic> value, String kind, SdkIdentity sdk) {
   for (final file in files as List) {
     valid(file is Map, 'Invalid file entry.');
     final row = file as Map;
-    if (kind == 'engine' && row['role'] == 'gen_snapshot') {
+    if (isEngine && row['role'] == 'gen_snapshot') {
       final os = row['host_os'], arch = row['host_arch'];
       valid(
         os is String &&
@@ -324,7 +327,7 @@ void checkManifest(Map<String, dynamic> value, String kind, SdkIdentity sdk) {
     );
     if (row['role'] == 'engine' || row['role'] == 'embedding') {
       final name = row['role'] == 'engine'
-          ? 'arm64_v8a_release'
+          ? abi!.mavenId
           : 'flutter_embedding_release';
       valid(
         row['maven'] == 'io.flutter:$name:1.0.0-${value['engine_stamp']}',
@@ -334,13 +337,13 @@ void checkManifest(Map<String, dynamic> value, String kind, SdkIdentity sdk) {
     if (row['role'] == 'engine') {
       final contents = row['contents'];
       valid(
-        row['abi'] == 'arm64-v8a' && contents is List && contents.length == 1,
+        row['abi'] == abi!.name && contents is List && contents.length == 1,
         'Wrong engine ABI/contents.',
       );
       final so = (contents as List).single;
       valid(
         so is Map &&
-            so['name'] == 'lib/arm64-v8a/libflutter.so' &&
+            so['name'] == abi.libflutter &&
             so['size'] is int &&
             so['size'] > 0 &&
             hash(so['sha256'], hex64),
@@ -348,7 +351,7 @@ void checkManifest(Map<String, dynamic> value, String kind, SdkIdentity sdk) {
       );
     }
   }
-  if (kind == 'engine') {
+  if (isEngine) {
     require(
       seen.length == expected.length && snapshotHosts.isNotEmpty,
       missing,
@@ -422,6 +425,7 @@ Future<void> validateFiles(
     } else {
       final archive = ZipDecoder().decodeBytes(bytes);
       if (row['role'] == 'engine') {
+        final abi = AndroidAbi.of('${row['abi']}');
         final record = (row['contents'] as List).single;
         final entries = archive.files
             .where((entry) => entry.name == record['name'])
@@ -439,12 +443,9 @@ Future<void> validateFiles(
           'Engine jar inner SO mismatch.',
         );
         require(
-          content.length > 20 &&
-              content.take(4).join(',') == '127,69,76,70' &&
-              content[18] == 183 &&
-              content[19] == 0,
+          isElf(content, abi),
           'ARTIFACT_INVALID',
-          'Engine SO is not arm64 ELF.',
+          'Engine SO is not ${abi.name} ELF.',
         );
       } else {
         require(
@@ -477,7 +478,7 @@ class ArtifactRelease {
   }
 
   static final _tagPattern = RegExp(
-    r'^(engine|engine-ios|tools)-(\d+\.\d+\.\d+)-[0-9a-f]{8}$',
+    r'^(engine-armeabi-v7a|engine-ios|engine|tools)-(\d+\.\d+\.\d+)-[0-9a-f]{8}$',
   );
 
   /// [value] as a baseline records it ([toJson]).

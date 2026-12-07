@@ -10,7 +10,11 @@ import '../project.dart';
 
 /// Release ABI → platform. Each is a separate release slot; iOS hosts load
 /// bytecode only, because iOS code signing forbids replacing machine code.
-const platformOfAbi = {'arm64-v8a': 'android', 'ios-arm64': 'ios'};
+const platformOfAbi = {
+  'arm64-v8a': 'android',
+  'armeabi-v7a': 'android',
+  'ios-arm64': 'ios',
+};
 
 /// A flavor or channel. Patch file names join them with `-`, so they have
 /// none.

@@ -45,6 +45,11 @@ void main() {
     );
   });
 
+  test('an armeabi-v7a host is an Android host', () {
+    final policy = HostPolicy({...fields, 'abi': 'armeabi-v7a'});
+    expect(policy.fields['abi'], 'armeabi-v7a');
+    expect(platformOfAbi['armeabi-v7a'], 'android');
+  });
   test('`-` is a host that takes unsigned patch files', () {
     final policy = HostPolicy({...fields, 'fptc_key': '-'});
     expect(policy.signed, isFalse);

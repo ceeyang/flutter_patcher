@@ -15,6 +15,7 @@ import 'package:flutter_patcher/src/cli/crypto/ed25519.dart';
 import 'package:flutter_patcher/src/cli/keys/bundle.dart';
 import 'package:flutter_patcher/src/cli/patch/package.dart';
 import 'package:flutter_patcher/src/cli/publish/command.dart';
+import 'package:flutter_patcher/src/cli/publish/store.dart';
 import 'package:flutter_patcher/src/cli/publish/seal.dart';
 import 'package:flutter_patcher/src/patch_file.dart';
 
@@ -80,6 +81,11 @@ void main() {
 
   Uint8List stored() => File(p.join(store, name)).readAsBytesSync();
 
+  test('publication names accept the armeabi-v7a ABI', () {
+    publicationName('7-armeabi-v7a.fptc');
+    publicationName('7-production-default-armeabi-v7a.fptc');
+    expect(() => publicationName('7-x86.fptc'), throwsA(isA<Failure>()));
+  });
   test('writes the patch file of an unsigned host, numbered now', () async {
     final dir = await output();
     final before = DateTime.now().millisecondsSinceEpoch ~/ 1000;

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../core.dart';
+import 'abis.dart';
 
 /// Build-host identity.
 ///
@@ -62,8 +63,11 @@ class HostIdentity {
       'bin/cache/artifacts/engine/$toolchainDir/$name';
 
   /// SDK-relative path where `flutter build apk` expects the AOT compiler.
-  String get genSnapshotInstall =>
-      'bin/cache/artifacts/engine/android-arm64-release/$toolchainDir/${exe('gen_snapshot')}';
+  String get genSnapshotInstall => genSnapshotInstallFor(AndroidAbi.arm64);
+
+  /// [genSnapshotInstall] for the engine of [abi].
+  String genSnapshotInstallFor(AndroidAbi abi) =>
+      'bin/cache/artifacts/engine/${abi.sdkDir}/$toolchainDir/${exe('gen_snapshot')}';
 
   String flutterLauncher(String sdkRoot) =>
       p.join(sdkRoot, 'bin', script('flutter'));

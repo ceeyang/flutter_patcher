@@ -59,6 +59,18 @@ void main() {
     });
   });
   tearDown(() => server.close(force: true));
+  test('object names accept the armeabi-v7a release slot', () {
+    for (final name in [
+      'release-default-1-armeabi-v7a.tar.gz',
+      'release-default-1-armeabi-v7a.json',
+    ]) {
+      objectName(name);
+    }
+    expect(
+      () => objectName('release-default-1-x86.tar.gz'),
+      throwsA(isA<Failure>()),
+    );
+  });
   test('authenticated GET/HEAD/conditional PUT and missing object', () async {
     final source = File(p.join(temp.path, 'source'));
     await source.writeAsString('original');

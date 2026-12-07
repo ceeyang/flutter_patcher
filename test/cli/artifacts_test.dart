@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:flutter_patcher/src/cli/core.dart';
+import 'package:flutter_patcher/src/cli/sdk/abis.dart';
 import 'package:flutter_patcher/src/cli/sdk/artifacts.dart';
 import 'package:flutter_patcher/src/cli/sdk/environment.dart';
 import 'package:flutter_patcher/src/cli/sdk/host.dart';
@@ -39,6 +40,35 @@ class Fixture {
       legacy['files'][2].remove(key);
     }
     return legacy;
+  }
+
+  /// The armeabi-v7a release of the same engine: its own jar, Maven id, SO
+  /// path and 32-bit ARM ELF; the other files are the arm64 release's.
+  Map<String, dynamic> v7a({List<int>? elf}) {
+    final so = elf ??
+        (List<int>.filled(32, 0)
+          ..setRange(0, 6, [127, 69, 76, 70, 1, 1])
+          ..[18] = 40);
+    const jar = 'libflutter-armeabi_v7a-release.jar';
+    bytes[jar] = ZipEncoder().encode(
+      Archive()
+        ..addFile(ArchiveFile('lib/armeabi-v7a/libflutter.so', so.length, so)),
+    );
+    final manifest = copy(engine);
+    final row = manifest['files'][0] as Map<String, dynamic>;
+    row['name'] = jar;
+    row['size'] = bytes[jar]!.length;
+    row['sha256'] = sha256.convert(bytes[jar]!).toString();
+    row['abi'] = 'armeabi-v7a';
+    row['maven'] = 'io.flutter:armeabi_v7a_release:1.0.0-${sdk.engine}';
+    row['contents'] = [
+      {
+        'name': 'lib/armeabi-v7a/libflutter.so',
+        'size': so.length,
+        'sha256': sha256.convert(so).toString(),
+      },
+    ];
+    return manifest;
   }
 
   Fixture() {
@@ -329,6 +359,148 @@ void main() {
         throwsA(failure('ENGINE_MANIFEST_INVALID')),
       );
     }
+  });
+  group('armeabi-v7a', () {
+    test('the ABI table', () {
+      expect(AndroidAbi.parseTargetPlatforms('android-arm,android-arm64'), [
+        AndroidAbi.arm64,
+        AndroidAbi.armeabiV7a,
+      ]);
+      expect(AndroidAbi.parseTargetPlatforms('android-arm,android-arm'), [
+        AndroidAbi.armeabiV7a,
+      ]);
+      for (final bad in ['android-x64', '', 'android-arm,']) {
+        expect(
+          () => AndroidAbi.parseTargetPlatforms(bad),
+          throwsA(failure('BUILD_CONFIG_INVALID')),
+        );
+      }
+      expect(AndroidAbi.of('armeabi-v7a').engineJar,
+          'libflutter-armeabi_v7a-release.jar');
+      expect(AndroidAbi.arm64.engineJar, 'libflutter-arm64_v8a-release.jar');
+      expect(AndroidAbi.armeabiV7a.libapp, 'lib/armeabi-v7a/libapp.so');
+      expect(AndroidAbi.ofEngineKind('engine-armeabi-v7a'),
+          AndroidAbi.armeabiV7a);
+      expect(AndroidAbi.ofEngineKind('tools'), isNull);
+      expect(
+        () => AndroidAbi.of('x86'),
+        throwsA(failure('BUILD_CONFIG_INVALID')),
+      );
+      expect(
+        HostIdentity.linuxX64.genSnapshotInstallFor(AndroidAbi.armeabiV7a),
+        contains('android-arm-release'),
+      );
+      expect(
+        HostIdentity.linuxX64.genSnapshotInstall,
+        HostIdentity.linuxX64.genSnapshotInstallFor(AndroidAbi.arm64),
+      );
+    });
+    test('a release of that kind is named and checked', () {
+      final release = ArtifactRelease(
+        'engine-armeabi-v7a-3.47.2-930ce683',
+        'a' * 64,
+      );
+      expect(release.kind, 'engine-armeabi-v7a');
+      checkManifest(fixture.v7a(), 'engine-armeabi-v7a', sdk);
+      // An arm64 release is not a v7a one, and the reverse.
+      expect(
+        () => checkManifest(fixture.engine, 'engine-armeabi-v7a', sdk),
+        throwsA(failure('ENGINE_MANIFEST_INVALID')),
+      );
+      expect(
+        () => checkManifest(fixture.v7a(), 'engine', sdk),
+        throwsA(failure('ENGINE_MANIFEST_INVALID')),
+      );
+      final schema1 = fixture.v7a()..['schema'] = 1;
+      expect(
+        () => checkManifest(schema1, 'engine-armeabi-v7a', sdk),
+        throwsA(isA<Failure>()),
+      );
+    });
+    test('the SO must be 32-bit ARM ELF', () async {
+      Future<void> write() async {
+        for (final entry in fixture.bytes.entries) {
+          await File(p.join(temp.path, entry.key)).writeAsBytes(entry.value);
+        }
+      }
+
+      final good = fixture.v7a();
+      await write();
+      await validateFiles(temp.path, good, host: sdk.host);
+      final arm64So = List<int>.filled(32, 0)
+        ..setRange(0, 6, [127, 69, 76, 70, 2, 1])
+        ..[18] = 183;
+      final bad = fixture.v7a(elf: arm64So);
+      await write();
+      await expectLater(
+        validateFiles(temp.path, bad, host: sdk.host),
+        throwsA(
+          isA<Failure>()
+              .having((e) => e.code, 'code', 'ARTIFACT_INVALID')
+              .having((e) => e.message, 'message', contains('armeabi-v7a ELF')),
+        ),
+      );
+    });
+    test('engines of one host must share commit and patches', () {
+      final arm64 = copy(fixture.engine);
+      checkEnginesCompatible({
+        AndroidAbi.arm64: arm64,
+        AndroidAbi.armeabiV7a: fixture.v7a(),
+      });
+      final other = fixture.v7a()..['engine_commit'] = 'f' * 40;
+      final patched = fixture.v7a()
+        ..['patches'] = [
+          {'file': 'p.patch', 'sha256': '9' * 64},
+        ];
+      for (final bad in [other, patched]) {
+        expect(
+          () => checkEnginesCompatible({
+            AndroidAbi.arm64: arm64,
+            AndroidAbi.armeabiV7a: bad,
+          }),
+          throwsA(failure('ENGINE_MANIFEST_INVALID')),
+        );
+      }
+    });
+    test('an index without the kind selects nothing for it', () async {
+      final tag = 'engine-3.47.2-930ce683';
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        request.response.write(
+          jsonEncode({
+            'schema': 1,
+            'flutter': {
+              '3.47.2': {
+                'current': {'engine': tag},
+                'releases': {
+                  tag: {'kind': 'engine', 'manifest_sha256': 'a' * 64},
+                },
+              },
+            },
+          }),
+        );
+        await request.response.close();
+      });
+      final base = Uri.parse('http://127.0.0.1:${server.port}/');
+      final store = ArtifactStore(
+        temp.path,
+        base.resolve('releases'),
+        base.resolve('index.json'),
+        Downloads(),
+      );
+      await store.selectCurrent('3.47.2');
+      expect(store.selected.keys, ['engine']);
+      await expectLater(
+        store.obtain('engine-armeabi-v7a', sdk),
+        throwsA(
+          isA<Failure>()
+              .having((e) => e.code, 'code', 'ENGINE_ARTIFACT_MISSING')
+              .having((e) => e.message, 'message',
+                  contains('no published engine-armeabi-v7a release')),
+        ),
+      );
+    });
   });
   test('a release record round-trips and needs a well-formed tag', () {
     final release = ArtifactRelease('engine-3.47.2-930ce683', 'a' * 64);
