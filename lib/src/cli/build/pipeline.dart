@@ -8,6 +8,7 @@ import 'package:yaml/yaml.dart';
 
 import '../core.dart';
 import '../run_work.dart';
+import '../sdk/abis.dart';
 import '../sdk/android.dart';
 import '../sdk/artifacts.dart';
 import '../sdk/environment.dart';
@@ -825,17 +826,17 @@ class BuildPipeline {
     await Directory(gradle).create(recursive: true);
     await retireFlutterGradleCache(gradle);
     await installInitScript(gradle);
+    const abis = [AndroidAbi.arm64];
     final symbols = request.package == AndroidPackage.appbundle
-        ? await writeEngineSymbols(
-            engineJar!,
-            p.join(gradle, 'flutter_patcher'),
-          )
+        ? await writeEngineSymbols({
+            AndroidAbi.arm64: engineJar!,
+          }, p.join(gradle, 'flutter_patcher'))
         : null;
     final mirror = p.join(
       cache,
       'mirrors',
       sdk.version,
-      engine['build_id'] as String,
+      mirrorId({AndroidAbi.arm64: engine}),
     );
     await run(
       sdk.host.flutterLauncher(managed),
@@ -871,6 +872,7 @@ class BuildPipeline {
         ...inputs.flutterEnvironment,
         'FLUTTER_STORAGE_BASE_URL': Uri.directory(mirror).toString(),
         'GRADLE_USER_HOME': gradle,
+        'FLUTTER_PATCHER_ABIS': abis.map((abi) => abi.name).join(','),
         'FLUTTER_PATCHER_ENGINE_SYMBOLS': ?symbols,
       },
     );

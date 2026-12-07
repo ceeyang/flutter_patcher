@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../core.dart';
 import '../crypto/ed25519.dart';
+import '../sdk/abis.dart';
 import '../sdk/android.dart';
 import '../sdk/artifacts.dart';
 import '../sdk/host.dart';
@@ -193,7 +194,11 @@ Future<int> buildCommand(ArgResults args) async {
     final environment = EnvironmentBuilder(cache, commands, offline: offline);
     final managed = await (platform == 'ios'
         ? environment.prepare(sdk, artifacts, ios: engine)
-        : environment.prepare(sdk, artifacts, android: engine));
+        : environment.prepare(
+            sdk,
+            artifacts,
+            android: {AndroidAbi.arm64: engine},
+          ));
     final pipeline = BuildPipeline(
       commands,
       sdk,

@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:yaml/yaml.dart';
 
 import '../core.dart';
+import '../sdk/abis.dart';
 
 /// Flutter/Gradle may rewrite local.properties and generated plugin metadata.
 /// Run them only against copies, including recursively copied path dependencies.
@@ -268,57 +269,80 @@ Future<void> retireFlutterGradleCache(String home) async {
 ///
 /// The Flutter Gradle plugin gives the app all of Flutter's ABIs whatever
 /// `--target-platform` says, so a plugin's native libraries (this one's
-/// included) would land beside an engine built for arm64-v8a only, and
-/// devices of the other ABIs would install the app and crash. `finalizeDsl`
-/// runs after the plugin and the app's own build file.
+/// included) would land beside engines built for some ABIs only, and devices
+/// of the other ABIs would install the app and crash. The build names its
+/// ABIs in `FLUTTER_PATCHER_ABIS` (a comma list; arm64-v8a when unset).
+/// `finalizeDsl` runs after the plugin and the app's own build file.
 ///
-/// An app bundle gets engine symbols (`FLUTTER_PATCHER_ENGINE_SYMBOLS`,
-/// [writeEngineSymbols]) where AGP puts the symbols it extracts: AGP cannot
-/// extract them from the engine release's stripped libflutter.so, and
-/// `flutter build appbundle` fails without them.
+/// An app bundle gets engine symbols (`FLUTTER_PATCHER_ENGINE_SYMBOLS`, the
+/// directory [writeEngineSymbols] fills) where AGP puts the symbols it
+/// extracts: AGP cannot extract them from the engine release's stripped
+/// libflutter.so, and `flutter build appbundle` fails without them.
+///
+/// `FLUTTER_PATCHER_CODE_SIZE_DIR` becomes the Flutter Gradle plugin's
+/// `code-size-directory` property, read when the plugin is applied, so
+/// flutter_tools writes each ABI's precompiler trace there.
 const initScript = '''
-// Written by flutter_patcher: a host carries arm64-v8a native code only, and
-// an app bundle engine symbols.
+// Written by flutter_patcher: a host carries native code of its engines'
+// ABIs only, and an app bundle engine symbols.
 gradle.beforeProject { project ->
+    def codeSize = System.getenv('FLUTTER_PATCHER_CODE_SIZE_DIR')
+    if (codeSize != null) {
+        project.ext.set('code-size-directory', codeSize)
+    }
+    def abis = (System.getenv('FLUTTER_PATCHER_ABIS') ?: 'arm64-v8a')
+        .split(',').collect { it.trim() }.findAll { !it.isEmpty() }
     project.pluginManager.withPlugin('com.android.application') {
         def components = project.extensions.getByName('androidComponents')
         components.finalizeDsl { android ->
             android.defaultConfig.ndk.abiFilters.clear()
-            android.defaultConfig.ndk.abiFilters.add('arm64-v8a')
+            android.defaultConfig.ndk.abiFilters.addAll(abis)
             android.productFlavors.each { it.ndk.abiFilters.clear() }
             android.buildTypes.each { it.ndk.abiFilters.clear() }
         }
         def symbols = System.getenv('FLUTTER_PATCHER_ENGINE_SYMBOLS')
         if (symbols != null) {
             components.onVariants(components.selector().all()) { variant ->
-                variant.bundleConfig.addMetadataFile(
-                    'com.android.tools.build.debugsymbols/arm64-v8a',
-                    project.layout.file(project.provider { new File(symbols) }))
+                abis.each { abi ->
+                    variant.bundleConfig.addMetadataFile(
+                        'com.android.tools.build.debugsymbols/' + abi,
+                        project.layout.file(project.provider {
+                            new File(symbols, abi + '/libflutter.so.sym')
+                        }))
+                }
             }
         }
     }
 }
 ''';
 
-/// Writes `libflutter.so.sym` into [directory] and returns its path.
-/// `flutter build appbundle` only checks that an app bundle has a file of that
-/// name; the engine release ships no symbol table, so the stripped
-/// libflutter.so of the engine [jar] stands in: it is the bundle's own
-/// library, with the same build ID, and only its exported symbols.
-Future<String> writeEngineSymbols(String jar, String directory) async {
-  final path = p.join(directory, 'libflutter.so.sym');
-  await rejectLinks(path);
-  final library = ZipDecoder()
-      .decodeBytes(await File(jar).readAsBytes())
-      .findFile('lib/arm64-v8a/libflutter.so');
-  require(
-    library != null,
-    'ENGINE_INJECTION_FAILED',
-    'The engine jar has no arm64 libflutter.so: $jar',
-  );
-  await Directory(directory).create(recursive: true);
-  await File(path).writeAsBytes(library!.content);
-  return path;
+/// Writes `<directory>/<abi>/libflutter.so.sym` for each ABI of [jars] and
+/// returns [directory]. `flutter build appbundle` only checks that an app
+/// bundle has a file of that name; the engine release ships no symbol table,
+/// so the stripped libflutter.so of the ABI's engine jar stands in: it is
+/// the bundle's own library, with the same build ID, and only its exported
+/// symbols.
+Future<String> writeEngineSymbols(
+  Map<AndroidAbi, String> jars,
+  String directory,
+) async {
+  for (final abi in AndroidAbi.all) {
+    final jar = jars[abi];
+    if (jar == null) continue;
+    final path = p.join(directory, abi.name, 'libflutter.so.sym');
+    await rejectLinks(path);
+    final library = ZipDecoder()
+        .decodeBytes(await File(jar).readAsBytes())
+        .findFile(abi.libflutter);
+    require(
+      library != null,
+      'ENGINE_INJECTION_FAILED',
+      'The engine jar has no ${abi.elfLabel} libflutter.so: $jar',
+    );
+    await Directory(p.dirname(path)).create(recursive: true);
+    await File(path).writeAsBytes(library!.content);
+  }
+  return directory;
 }
 
 /// Puts [initScript] into the Gradle home [home].

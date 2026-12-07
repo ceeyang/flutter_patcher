@@ -5,6 +5,7 @@ import 'package:args/args.dart';
 import 'package:path/path.dart' as p;
 
 import 'core.dart';
+import 'sdk/abis.dart';
 import 'sdk/artifacts.dart';
 import 'sdk/host.dart';
 import 'sdk/environment.dart';
@@ -169,11 +170,12 @@ Future<int> patchCommand(ArgResults args) async {
         : null;
     await store.obtain('tools', sdk);
     trace('artifacts');
-    final managed = await EnvironmentBuilder(
-      cache,
-      commands,
-      offline: offline,
-    ).prepare(sdk, store, android: engine);
+    final managed = await EnvironmentBuilder(cache, commands, offline: offline)
+        .prepare(
+          sdk,
+          store,
+          android: engine == null ? null : {AndroidAbi.arm64: engine},
+        );
     trace('managed sdk');
     final result =
         await PatchPipeline(

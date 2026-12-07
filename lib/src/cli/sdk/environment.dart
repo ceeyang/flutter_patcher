@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:yaml/yaml.dart';
 
 import '../core.dart';
+import 'abis.dart';
 import 'android.dart';
 import 'artifacts.dart';
 import 'host.dart';
@@ -157,6 +158,21 @@ Future<String?> _holds(String root, String commit, String version) async {
   }
 }
 
+/// The local Maven mirror's directory under `mirrors/<version>/`: the build
+/// id of each engine release in [engines], in canonical ABI order, joined by
+/// `+`. One arm64 release keeps the mirror it always had.
+String mirrorId(Map<AndroidAbi, Map<String, dynamic>> engines) {
+  require(
+    engines.isNotEmpty,
+    'ENGINE_ARTIFACT_MISSING',
+    'No Android engine release selected.',
+  );
+  return [
+    for (final abi in AndroidAbi.all)
+      if (engines[abi] case final engine?) engine['build_id'] as String,
+  ].join('+');
+}
+
 class EnvironmentBuilder {
   final String cache;
   final Commands commands;
@@ -164,11 +180,12 @@ class EnvironmentBuilder {
   EnvironmentBuilder(this.cache, this.commands, {this.offline = false});
 
   /// Clones the managed SDK once per Flutter revision, then installs the
-  /// verified patched engine for each requested target platform.
+  /// verified patched engine for each requested target platform: for
+  /// Android, each ABI's gen_snapshot and a Maven mirror of their engines.
   Future<String> prepare(
     SdkIdentity sdk,
     ArtifactStore store, {
-    Map<String, dynamic>? android,
+    Map<AndroidAbi, Map<String, dynamic>>? android,
     Map<String, dynamic>? ios,
   }) async {
     final target = p.join(cache, 'flutter', sdk.version);
@@ -299,11 +316,14 @@ class EnvironmentBuilder {
     );
     if (android != null) {
       await _precache(sdk, target, 'android');
-      await _installExecutable(
-        store.file(sdk, 'engine', sdk.host.genSnapshotArtifact),
-        p.join(target, sdk.host.genSnapshotInstall),
-        sdk.host,
-      );
+      for (final abi in AndroidAbi.all) {
+        if (!android.containsKey(abi)) continue;
+        await _installExecutable(
+          store.file(sdk, abi.engineKind, sdk.host.genSnapshotArtifact),
+          p.join(target, sdk.host.genSnapshotInstallFor(abi)),
+          sdk.host,
+        );
+      }
       await mirror(sdk, store, android);
     }
     if (ios != null) {
@@ -433,21 +453,28 @@ class EnvironmentBuilder {
     await File(stamp).writeAsString(ios['build_id'] as String);
   }
 
+  /// Writes the local Maven mirror a build of [engines]' ABIs resolves
+  /// io.flutter from, and returns its root ([mirrorId]): each ABI's engine
+  /// jar, and the embedding of the first ABI's release (the releases of one
+  /// host are of one engine, [checkEnginesCompatible]).
   Future<String> mirror(
     SdkIdentity sdk,
     ArtifactStore store,
-    Map<String, dynamic> engine,
+    Map<AndroidAbi, Map<String, dynamic>> engines,
   ) async {
-    final root = p.join(
-      cache,
-      'mirrors',
-      sdk.version,
-      engine['build_id'] as String,
-    );
+    final root = p.join(cache, 'mirrors', sdk.version, mirrorId(engines));
     await rejectLinks(root);
-    for (final row in (engine['files'] as List).where(
-      (row) => row['role'] != 'gen_snapshot',
-    )) {
+    final abis = [
+      for (final abi in AndroidAbi.all)
+        if (engines.containsKey(abi)) abi,
+    ];
+    for (final (abi, row) in [
+      for (final abi in abis)
+        for (final row in engines[abi]!['files'] as List)
+          if (row['role'] == 'engine' ||
+              (row['role'] == 'embedding' && abi == abis.first))
+            (abi, row as Map),
+    ]) {
       final coordinate = (row['maven'] as String).split(':');
       final name = coordinate[1], version = coordinate[2];
       final folder = p.join(
@@ -460,7 +487,8 @@ class EnvironmentBuilder {
       await Directory(folder).create(recursive: true);
       final jar = p.join(folder, '$name-$version.jar');
       await rejectLinks(jar);
-      await File(store.file(sdk, 'engine', row['name'] as String)).copy(jar);
+      await File(store.file(sdk, abi.engineKind, row['name'] as String))
+          .copy(jar);
       final pom = p.join(folder, '$name-$version.pom');
       await rejectLinks(pom);
       if (row['role'] == 'embedding') {
@@ -639,7 +667,13 @@ class EnvironmentBuilder {
     );
   }
 
-  Future<void> pairSmoke(SdkIdentity sdk, String managed) async {
+  /// Compiles a minimal program with [abi]'s installed gen_snapshot and
+  /// checks that it produced an AOT ELF of that ABI.
+  Future<void> pairSmoke(
+    SdkIdentity sdk,
+    String managed, {
+    AndroidAbi abi = AndroidAbi.arm64,
+  }) async {
     final work = p.join(
       cache,
       'verification',
@@ -678,21 +712,20 @@ class EnvironmentBuilder {
       p.join(work, 'main.dill'),
       p.join(work, 'main.dart'),
     ], code: 'ENGINE_ARTIFACT_MISMATCH');
-    final snapshot = p.join(managed, sdk.host.genSnapshotInstall);
+    final snapshot = p.join(managed, sdk.host.genSnapshotInstallFor(abi));
     final elf = p.join(work, 'libapp.so');
     await commands.run(snapshot, [
       '--snapshot_kind=app-aot-elf',
       '--elf=$elf',
+      // As flutter_tools compiles for android-arm.
+      if (abi == AndroidAbi.armeabiV7a) '--no-use-integer-division',
       p.join(work, 'main.dill'),
     ], code: 'ENGINE_ARTIFACT_MISMATCH');
     final bytes = await File(elf).readAsBytes();
     require(
-      bytes.length > 20 &&
-          bytes.take(4).join(',') == '127,69,76,70' &&
-          bytes[18] == 183 &&
-          bytes[19] == 0,
+      isElf(bytes, abi),
       'ENGINE_ARTIFACT_MISMATCH',
-      'gen_snapshot did not produce arm64 AOT ELF.',
+      'gen_snapshot did not produce ${abi.elfLabel} AOT ELF.',
     );
   }
 }
@@ -741,11 +774,12 @@ Future<void> embeddingPom(
   await File(receipt).writeAsString('${await hashFile(path)}\n');
 }
 
-/// Checks that the Android package at [path] carries the engine [engine]
-/// names; returns its files by their APK paths ([readAndroidPackage]).
+/// Checks that the Android package at [path] carries, for each ABI of
+/// [engines], the libflutter.so its engine release names; returns its files
+/// by their APK paths ([readAndroidPackage]).
 Future<Archive> verifyAndroidEngine(
   String path,
-  Map<String, dynamic> engine,
+  Map<AndroidAbi, Map<String, dynamic>> engines,
 ) async {
   final package = AndroidPackage.of(path);
   require(
@@ -753,23 +787,28 @@ Future<Archive> verifyAndroidEngine(
     'ENGINE_INJECTION_FAILED',
     '${package.noun} does not exist: $path',
   );
-  final expected =
-      ((engine['files'] as List).singleWhere(
-                (row) => row['role'] == 'engine',
-              )['contents']
-              as List)
-          .single;
   final archive = await readAndroidPackage(path);
-  final entries = archive.files
-      .where((entry) => entry.name == 'lib/arm64-v8a/libflutter.so')
-      .toList();
-  require(
-    entries.length == 1 &&
-        entries.single.content.length == expected['size'] &&
-        sha256.convert(entries.single.content).toString() == expected['sha256'],
-    'ENGINE_INJECTION_FAILED',
-    'The ${package.noun}\'s arm64 libflutter.so differs from the engine '
-        'manifest.',
-  );
+  for (final abi in AndroidAbi.all) {
+    final engine = engines[abi];
+    if (engine == null) continue;
+    final expected =
+        ((engine['files'] as List).singleWhere(
+                  (row) => row['role'] == 'engine',
+                )['contents']
+                as List)
+            .single;
+    final entries = archive.files
+        .where((entry) => entry.name == abi.libflutter)
+        .toList();
+    require(
+      entries.length == 1 &&
+          entries.single.content.length == expected['size'] &&
+          sha256.convert(entries.single.content).toString() ==
+              expected['sha256'],
+      'ENGINE_INJECTION_FAILED',
+      'The ${package.noun}\'s ${abi.elfLabel} libflutter.so differs from the '
+          'engine manifest.',
+    );
+  }
   return archive;
 }

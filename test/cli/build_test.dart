@@ -10,6 +10,7 @@ import 'package:flutter_patcher/src/cli/build/workspace.dart';
 import 'package:flutter_patcher/src/cli/build/bootstrap.dart';
 import 'package:flutter_patcher/src/cli/baseline/manifest.dart';
 import 'package:flutter_patcher/src/cli/baseline/archive.dart';
+import 'package:flutter_patcher/src/cli/sdk/abis.dart';
 import 'package:flutter_patcher/src/cli/sdk/environment.dart';
 
 import 'baseline_test.dart' as base;
@@ -203,12 +204,27 @@ void main() {
     final script = File(p.join(home, 'init.d', 'flutter_patcher.gradle'));
     await installInitScript(home);
     expect(await script.readAsString(), initScript);
-    expect(initScript, contains("abiFilters.add('arm64-v8a')"));
-    expect(initScript, contains("getenv('FLUTTER_PATCHER_ENGINE_SYMBOLS')"));
+    // The ABIs come from the build; without them, arm64-v8a as always.
     expect(
       initScript,
-      contains("'com.android.tools.build.debugsymbols/arm64-v8a'"),
+      contains("System.getenv('FLUTTER_PATCHER_ABIS') ?: 'arm64-v8a'"),
     );
+    expect(initScript, contains('abiFilters.addAll(abis)'));
+    expect(initScript, contains("getenv('FLUTTER_PATCHER_ENGINE_SYMBOLS')"));
+    // One symbols file per ABI, from <symbols>/<abi>/libflutter.so.sym.
+    expect(
+      initScript,
+      contains("'com.android.tools.build.debugsymbols/' + abi"),
+    );
+    expect(initScript, contains("abi + '/libflutter.so.sym'"));
+    // flutter_tools writes per-ABI precompiler traces into the Flutter
+    // Gradle plugin's code-size-directory, set before the plugin reads it.
+    final codeSize = initScript.indexOf(
+      "project.ext.set('code-size-directory', codeSize)",
+    );
+    expect(initScript, contains("getenv('FLUTTER_PATCHER_CODE_SIZE_DIR')"));
+    expect(codeSize, greaterThan(0));
+    expect(codeSize, lessThan(initScript.indexOf('pluginManager.withPlugin')));
     // An older flutter_patcher's script gives way to this one's.
     await script.writeAsString('// stale');
     await installInitScript(home);
@@ -258,22 +274,45 @@ BUILD FAILED in 1m 27s
       final root = (await Directory.systemTemp.createTemp('build-symbols-'))
           .path;
       addTearDown(() => Directory(root).delete(recursive: true));
-      final library = utf8.encode('stripped libflutter.so');
-      final jar = File(p.join(root, 'engine.jar'));
-      await jar.writeAsBytes(
-        ZipEncoder().encodeBytes(
-          Archive()..addFile(
-            ArchiveFile.bytes('lib/arm64-v8a/libflutter.so', library),
+      Future<(String, List<int>)> jar(AndroidAbi abi) async {
+        final library = utf8.encode('stripped ${abi.name} libflutter.so');
+        final jar = File(p.join(root, abi.engineJar));
+        await jar.writeAsBytes(
+          ZipEncoder().encodeBytes(
+            Archive()..addFile(ArchiveFile.bytes(abi.libflutter, library)),
+          ),
+        );
+        return (jar.path, library);
+      }
+
+      final (arm64, arm64Library) = await jar(AndroidAbi.arm64);
+      final (v7a, v7aLibrary) = await jar(AndroidAbi.armeabiV7a);
+      final out = p.join(root, 'out');
+      expect(await writeEngineSymbols({AndroidAbi.arm64: arm64}, out), out);
+      expect(
+        await File(p.join(out, 'arm64-v8a', 'libflutter.so.sym')).readAsBytes(),
+        arm64Library,
+      );
+      expect(await Directory(p.join(out, 'armeabi-v7a')).exists(), false);
+      await writeEngineSymbols({
+        AndroidAbi.arm64: arm64,
+        AndroidAbi.armeabiV7a: v7a,
+      }, out);
+      expect(
+        await File(p.join(out, 'armeabi-v7a', 'libflutter.so.sym'))
+            .readAsBytes(),
+        v7aLibrary,
+      );
+      // A jar without its ABI's library has no symbols to give.
+      await expectLater(
+        writeEngineSymbols({AndroidAbi.armeabiV7a: arm64}, out),
+        throwsA(
+          isA<Failure>().having(
+            (e) => e.code,
+            'code',
+            'ENGINE_INJECTION_FAILED',
           ),
         ),
-      );
-      final path = await writeEngineSymbols(jar.path, p.join(root, 'out'));
-      expect(p.basename(path), 'libflutter.so.sym');
-      expect(await File(path).readAsBytes(), library);
-      await jar.writeAsBytes(ZipEncoder().encodeBytes(Archive()));
-      await expectLater(
-        writeEngineSymbols(jar.path, p.join(root, 'out')),
-        throwsA(isA<Failure>()),
       );
     },
   );

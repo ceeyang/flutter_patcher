@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../core.dart';
 import '../patch/resources.dart';
+import '../sdk/abis.dart';
 import '../sdk/android.dart';
 import '../sdk/android_manifest.dart';
 import '../sdk/environment.dart';
@@ -24,7 +25,7 @@ Future<Map<String, dynamic>> verifyBuildPackage(
   const code = 'BUILD_APK_INVALID';
   final package = AndroidPackage.of(path);
   // Reuse the verified archive for libapp and resources instead of decoding three times.
-  final archive = await verifyAndroidEngine(path, engine);
+  final archive = await verifyAndroidEngine(path, {AndroidAbi.arm64: engine});
   final trustAssets = archive
       .where((file) => file.name == 'assets/flutter_patcher/host-trust.json')
       .toList();

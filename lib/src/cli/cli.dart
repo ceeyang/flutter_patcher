@@ -5,6 +5,7 @@ import 'package:args/args.dart';
 import 'package:path/path.dart' as p;
 
 import 'core.dart';
+import 'sdk/abis.dart';
 import 'sdk/artifacts.dart';
 import 'sdk/host.dart';
 import 'sdk/environment.dart';
@@ -435,14 +436,18 @@ Future<int> doctor(ArgResults args, {bool generateInterface = false}) async {
     );
     late String managed;
     await check('parallel_sdk', () async {
-      managed = await environment.prepare(sdk, store, android: engine);
+      managed = await environment.prepare(
+        sdk,
+        store,
+        android: {AndroidAbi.arm64: engine},
+      );
     }, 'Managed SDK and local Maven mirror prepared');
     report['managed_sdk'] = managed;
     report['maven_mirror'] = p.join(
       cache,
       'mirrors',
       sdk.version,
-      engine['build_id'] as String,
+      mirrorId({AndroidAbi.arm64: engine}),
     );
     final tool = store.file(
       sdk,
@@ -478,6 +483,30 @@ Future<int> doctor(ArgResults args, {bool generateInterface = false}) async {
       () => environment.pairSmoke(sdk, managed),
       'Downloaded gen_snapshot compiled a minimal arm64 AOT ELF',
     );
+    // 32-bit hosts need their own engine release, which not every Flutter
+    // version has.
+    const v7a = AndroidAbi.armeabiV7a;
+    if (!store.selected.containsKey(v7a.engineKind)) {
+      pending(
+        'engine_armeabi_v7a',
+        'Flutter ${sdk.version} has no published armeabi-v7a engine; '
+            'android-arm hosts cannot be built.',
+      );
+    } else {
+      await check(
+        'engine_armeabi_v7a',
+        () async {
+          final v7aEngine = await store.obtain(v7a.engineKind, sdk);
+          final engines = {AndroidAbi.arm64: engine, v7a: v7aEngine};
+          checkEnginesCompatible(engines);
+          await environment.prepare(sdk, store, android: engines);
+          await environment.pairSmoke(sdk, managed, abi: v7a);
+          report['engine_armeabi_v7a_build_id'] = v7aEngine['build_id'];
+        },
+        'armeabi-v7a engine verified; its gen_snapshot compiled a minimal '
+            '32-bit ARM AOT ELF',
+      );
+    }
     // build ios needs these; patch ios runs on every host without them.
     if (host.os == 'macos') {
       late Map<String, dynamic> iosEngine;
@@ -701,7 +730,7 @@ Future<int> doctor(ArgResults args, {bool generateInterface = false}) async {
     } else {
       await check(
         'apk_engine',
-        () => verifyAndroidEngine(apk, engine),
+        () => verifyAndroidEngine(apk, {AndroidAbi.arm64: engine}),
         'The APK or app bundle arm64 engine hash matches the selected engine '
             'manifest',
       );

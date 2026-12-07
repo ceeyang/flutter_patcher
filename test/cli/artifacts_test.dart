@@ -45,7 +45,8 @@ class Fixture {
   /// The armeabi-v7a release of the same engine: its own jar, Maven id, SO
   /// path and 32-bit ARM ELF; the other files are the arm64 release's.
   Map<String, dynamic> v7a({List<int>? elf}) {
-    final so = elf ??
+    final so =
+        elf ??
         (List<int>.filled(32, 0)
           ..setRange(0, 6, [127, 69, 76, 70, 1, 1])
           ..[18] = 40);
@@ -327,11 +328,11 @@ void main() {
   test('APK check uses inner SO hash, never the jar hash', () async {
     final apk = File(p.join(temp.path, 'test.apk'));
     await apk.writeAsBytes(fixture.bytes['libflutter-arm64_v8a-release.jar']!);
-    await verifyAndroidEngine(apk.path, fixture.engine);
+    await verifyAndroidEngine(apk.path, {AndroidAbi.arm64: fixture.engine});
     final wrong = copy(fixture.engine);
     wrong['files'][0]['contents'][0]['sha256'] = wrong['files'][0]['sha256'];
     await expectLater(
-      verifyAndroidEngine(apk.path, wrong),
+      verifyAndroidEngine(apk.path, {AndroidAbi.arm64: wrong}),
       throwsA(failure('ENGINE_INJECTION_FAILED')),
     );
   });
@@ -375,12 +376,16 @@ void main() {
           throwsA(failure('BUILD_CONFIG_INVALID')),
         );
       }
-      expect(AndroidAbi.of('armeabi-v7a').engineJar,
-          'libflutter-armeabi_v7a-release.jar');
+      expect(
+        AndroidAbi.of('armeabi-v7a').engineJar,
+        'libflutter-armeabi_v7a-release.jar',
+      );
       expect(AndroidAbi.arm64.engineJar, 'libflutter-arm64_v8a-release.jar');
       expect(AndroidAbi.armeabiV7a.libapp, 'lib/armeabi-v7a/libapp.so');
-      expect(AndroidAbi.ofEngineKind('engine-armeabi-v7a'),
-          AndroidAbi.armeabiV7a);
+      expect(
+        AndroidAbi.ofEngineKind('engine-armeabi-v7a'),
+        AndroidAbi.armeabiV7a,
+      );
       expect(AndroidAbi.ofEngineKind('tools'), isNull);
       expect(
         () => AndroidAbi.of('x86'),
@@ -478,6 +483,53 @@ void main() {
         throwsA(failure('ENGINE_MANIFEST_INVALID')),
       );
     });
+    test('a package carries each listed ABI engine', () async {
+      final v7a = fixture.v7a();
+      Archive library(String jar) =>
+          ZipDecoder().decodeBytes(fixture.bytes[jar]!);
+      final apk = File(p.join(temp.path, 'fat.apk'));
+      await apk.writeAsBytes(
+        ZipEncoder().encode(
+          Archive()
+            ..addFile(library('libflutter-arm64_v8a-release.jar').files.single)
+            ..addFile(
+              library('libflutter-armeabi_v7a-release.jar').files.single,
+            ),
+        ),
+      );
+      final both = {
+        AndroidAbi.arm64: fixture.engine,
+        AndroidAbi.armeabiV7a: v7a,
+      };
+      final archive = await verifyAndroidEngine(apk.path, both);
+      expect(archive.findFile('lib/armeabi-v7a/libflutter.so'), isNotNull);
+      final other = copy(v7a);
+      other['files'][0]['contents'][0]['sha256'] = 'f' * 64;
+      await expectLater(
+        verifyAndroidEngine(apk.path, {
+          AndroidAbi.arm64: fixture.engine,
+          AndroidAbi.armeabiV7a: other,
+        }),
+        throwsA(
+          isA<Failure>()
+              .having((e) => e.code, 'code', 'ENGINE_INJECTION_FAILED')
+              .having(
+                (e) => e.message,
+                'message',
+                contains('armeabi-v7a libflutter.so'),
+              ),
+        ),
+      );
+      // A package without the v7a engine fails a check that lists it.
+      final thin = File(p.join(temp.path, 'thin.apk'));
+      await thin.writeAsBytes(
+        fixture.bytes['libflutter-arm64_v8a-release.jar']!,
+      );
+      await expectLater(
+        verifyAndroidEngine(thin.path, both),
+        throwsA(failure('ENGINE_INJECTION_FAILED')),
+      );
+    });
     test('engines of one host must share commit and patches', () {
       final arm64 = copy(fixture.engine);
       checkEnginesCompatible({
@@ -536,8 +588,11 @@ void main() {
         throwsA(
           isA<Failure>()
               .having((e) => e.code, 'code', 'ENGINE_ARTIFACT_MISSING')
-              .having((e) => e.message, 'message',
-                  contains('no published engine-armeabi-v7a release')),
+              .having(
+                (e) => e.message,
+                'message',
+                contains('no published engine-armeabi-v7a release'),
+              ),
         ),
       );
     });
