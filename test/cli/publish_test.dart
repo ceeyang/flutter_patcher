@@ -247,6 +247,115 @@ void main() {
     });
   });
 
+  group('an output of several hosts', () {
+    /// A finished output of `patch` for both ABIs of a package; each host
+    /// trusts its key of [keys], unsigned by default.
+    Future<String> fatOutput({Map<String, String> keys = const {}}) async {
+      final dir = p.join(
+        project,
+        '.dart_tool/flutter_patcher/patches',
+        '${1000 + outputs++}',
+      );
+      for (final abi in ['arm64-v8a', 'armeabi-v7a']) {
+        final work = await Directory(
+          p.join(root.path, 'work-$outputs-$abi'),
+        ).create();
+        final module = File(p.join(work.path, 'module.bc'))
+          ..writeAsStringSync('code $abi');
+        final draft = await packPatch(
+          kind: 'bytecode',
+          code: module.path,
+          metadata: {
+            'fingerprint': fingerprint,
+            'module_id': 9,
+            'tier': 'lean',
+          },
+        );
+        await Directory(p.join(dir, abi)).create(recursive: true);
+        await draft.write(p.join(dir, abi));
+        await writeObject(p.join(dir, abi, 'patch.json'), {
+          'status': 'patch_created',
+          'scope': {...scope, 'abi': abi},
+          'patch_key': keys[abi] ?? '-',
+        });
+      }
+      return dir;
+    }
+
+    test('publishes each ABI\'s file, in canonical order', () async {
+      final dir = await fatOutput();
+      final result = await publish(['--patch', dir, '--yes', '--seq', '5']);
+      expect(result['status'], 'published');
+      final each = result['publications'] as Map;
+      expect(each.keys, ['arm64-v8a', 'armeabi-v7a']);
+      for (final abi in ['arm64-v8a', 'armeabi-v7a']) {
+        final file = '7-$abi.fptc';
+        expect((each[abi] as Map)['file'], file);
+        expect((each[abi] as Map)['status'], 'published');
+        final bytes = File(p.join(store, file)).readAsBytesSync();
+        expect(PatchHeader.parse(bytes).seq, 5);
+        expect(
+          bytes.sublist(146),
+          (await sealPatchOf(p.join(dir, abi), 5)).sublist(146),
+        );
+      }
+      // The latest output is that one too.
+      final again = await publish(['--yes', '--seq', '6']);
+      expect(again['status'], 'already_published');
+      final withdrawn = await publish(['--withdraw', '--yes', '--seq', '7']);
+      expect(withdrawn['status'], 'published');
+      for (final abi in ['arm64-v8a', 'armeabi-v7a']) {
+        final header = PatchHeader.parse(
+          File(p.join(store, '7-$abi.fptc')).readAsBytesSync(),
+        );
+        expect([header.withdrawal, header.seq], [true, 7]);
+      }
+    });
+
+    test(
+      'one host without its key here fails as a host alone does, and '
+      'publishes nothing',
+      () async {
+        final bundle = KeyBundle.generate();
+        final dir = await fatOutput(keys: {'armeabi-v7a': bundle.publicKey});
+        // Alone, that host fails with this code.
+        final alone = await output(patchKey: bundle.publicKey);
+        Object? single;
+        try {
+          await publish(['--patch', alone, '--yes']);
+        } on Failure catch (e) {
+          single = e.code;
+        }
+        expect(single, isNotNull);
+        await expectLater(
+          publish(['--patch', dir, '--yes']),
+          throwsA(
+            isA<Failure>()
+                .having((f) => f.code, 'code', single)
+                .having((f) => f.message, 'message', contains('armeabi-v7a')),
+          ),
+        );
+        expect(File(p.join(store, '7-arm64-v8a.fptc')).existsSync(), isFalse);
+        expect(
+          File(p.join(store, '7-armeabi-v7a.fptc')).existsSync(),
+          isFalse,
+        );
+        final keyFile = p.join(root.path, 'key.json');
+        File(keyFile).writeAsStringSync(bundle.encode());
+        final result = await publish([
+          '--patch',
+          dir,
+          '--yes',
+          '--key-file',
+          keyFile,
+        ]);
+        final each = result['publications'] as Map;
+        expect((each['arm64-v8a'] as Map)['signed'], isFalse);
+        expect((each['armeabi-v7a'] as Map)['signed'], isTrue);
+      },
+    );
+  });
+
   test('a store file of that name that is not a patch file is named', () async {
     File(p.join(store, name))
       ..createSync(recursive: true)

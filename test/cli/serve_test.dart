@@ -103,6 +103,20 @@ void main() {
       expect(files[name('9')]!.signed, isTrue);
     });
 
+    test('of a package of several hosts are each ABI\'s output', () async {
+      final dir = p.join(patchOutputsRoot(project), '${1000000 + outputs++}');
+      for (final abi in ['arm64-v8a', 'armeabi-v7a']) {
+        await writeObject(p.join(dir, abi, 'patch.json'), {
+          'status': 'withdrawal_created',
+          'scope': {...scope('7'), 'abi': abi},
+          'patch_key': '-',
+        });
+      }
+      final files = await latestFiles(project);
+      expect(files.keys, unorderedEquals(['7-arm64-v8a.fptc', '7-armeabi-v7a.fptc']));
+      expect(files['7-armeabi-v7a.fptc']!.output, p.join(dir, 'armeabi-v7a'));
+    });
+
     test('passes over outputs being written and outputs of 1.0', () async {
       final kept = await output('7', seq: 10);
       await writeObject(

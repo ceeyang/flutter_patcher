@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -12,6 +13,7 @@ import '../build/defines.dart';
 import '../build/host_policy.dart';
 import '../build/runtime_package.dart';
 import '../build/workspace.dart';
+import '../sdk/abis.dart';
 import '../sdk/artifacts.dart';
 import '../sdk/package_inputs.dart';
 import 'bytecode.dart';
@@ -38,7 +40,9 @@ class PatchRequest {
 
   /// `android` or `ios`; must match the release's host policy.
   final String platform;
-  String get abi => platform == 'ios' ? 'ios-arm64' : 'arm64-v8a';
+
+  /// The ABI of the host this patch is for: its release slot's.
+  final String abi;
 
   /// Optional; when given it must match the resolved release, and it selects
   /// a legacy baseline that has no release binding.
@@ -58,6 +62,7 @@ class PatchRequest {
     this.target,
     this.defines = const {},
     this.platform = 'android',
+    required this.abi,
     this.offline = false,
   });
   Future<void> validate() async {
@@ -299,14 +304,66 @@ Iterable<ArtifactRelease> builtWith(ResolvedRelease resolved) {
   ];
 }
 
+/// The Android package a release slot's host was built in: its ABIs in
+/// canonical order, each a host of its own with its fingerprint. A slot
+/// without the package's receipt keys was built alone.
+class HostPackage {
+  HostPackage(this.abis, this.fingerprints);
+  final List<AndroidAbi> abis;
+  final Map<AndroidAbi, String> fingerprints;
+
+  factory HostPackage.of(ResolvedRelease resolved) {
+    final receipt = resolved.receipt;
+    final own = AndroidAbi.of(resolved.abi);
+    final listed = receipt['package_abis'];
+    if (listed == null) return HostPackage([own], {own: resolved.fingerprint});
+    final names = listed is List ? listed : const [];
+    final abis = [
+      for (final abi in AndroidAbi.all)
+        if (names.contains(abi.name)) abi,
+    ];
+    final recorded = receipt['host_fingerprints'];
+    require(
+      names.length == abis.length &&
+          [for (var i = 0; i < abis.length; i++) names[i] == abis[i].name]
+              .every((same) => same) &&
+          abis.contains(own) &&
+          recorded is Map &&
+          recorded.length == abis.length &&
+          abis.every(
+            (abi) =>
+                recorded[abi.name] is String &&
+                hex64.hasMatch(recorded[abi.name] as String),
+          ) &&
+          recorded[own.name] == resolved.fingerprint,
+      'PATCH_BASELINE_INCOMPATIBLE',
+      'release-${resolved.slot} records an invalid package of hosts; '
+          'rebuild the host.',
+    );
+    return HostPackage(abis, {
+      for (final abi in abis) abi: (recorded as Map)[abi.name] as String,
+    });
+  }
+
+  /// The same for every slot of the package, and only for them.
+  String get key => jsonEncode({
+    for (final abi in abis) abi.name: fingerprints[abi],
+  });
+}
+
 class PatchPipeline {
   final Commands commands;
   final SdkIdentity sdk;
   final String managed, tool, cache;
   final BaselineRepository baselines;
 
-  /// The engine release record; an SO patch rebuilds the host's APK with it.
-  final Map<String, dynamic>? engine;
+  /// The engine release of each Android ABI the patched packages carry; an
+  /// SO patch rebuilds its host's package with them.
+  final Map<AndroidAbi, Map<String, dynamic>> engines;
+
+  /// The packages an SO patch rebuilds, each once however many of its
+  /// hosts this run patches.
+  final SoRebuilds rebuilds;
   PatchPipeline(
     this.commands,
     this.sdk,
@@ -314,8 +371,9 @@ class PatchPipeline {
     this.tool,
     this.cache,
     this.baselines, {
-    this.engine,
-  });
+    this.engines = const {},
+    SoRebuilds? rebuilds,
+  }) : rebuilds = rebuilds ?? SoRebuilds(p.join(cache, 'patches', 'rebuild'));
 
   /// Builds [req]'s patch of the [resolved] release.
   Future<Map<String, Object?>> patch(

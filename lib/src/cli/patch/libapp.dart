@@ -14,14 +14,82 @@ import '../sdk/android.dart';
 import 'pipeline.dart';
 import 'resources.dart';
 
-/// An SO host's patch: the host's APK rebuilt from the changed sources with
-/// the same engine, flavor, versionCode, host policy and generated entry. It
-/// ships the rebuilt libapp.so; the APK's flutter assets are the bundle the
-/// shared resource step compares with the release.
+/// One rebuild of an SO host's package for a patch run. Every host of the
+/// package is patched from it: the first patch builds it, the others take
+/// the same package. It keeps the package (and an obfuscated build's
+/// symbols) in [dir], out of the project copy the next patch replaces.
+class SoRebuild {
+  SoRebuild(this.dir);
+  final String dir;
+  Future<String>? _apk;
+
+  /// Where the rebuild's build put the symbols of an obfuscated package.
+  String get symbols => p.join(dir, 'symbols');
+
+  /// The rebuilt package: [build]'s on the first call, the same one after.
+  /// A build that failed is tried again.
+  Future<String> apk(Future<String> Function() build) {
+    final pending = _apk;
+    if (pending != null) return pending;
+    final started = _apk = _keep(build);
+    started.then<void>(
+      (_) {},
+      onError: (Object _) {
+        if (identical(_apk, started)) _apk = null;
+      },
+    );
+    return started;
+  }
+
+  Future<String> _keep(Future<String> Function() build) async {
+    // What a killed run left here is no part of this rebuild.
+    await rejectLinks(dir);
+    if (await Directory(dir).exists()) {
+      await Directory(dir).deleteRetry(recursive: true);
+    }
+    final built = await build();
+    await Directory(dir).create(recursive: true);
+    final kept = p.join(dir, p.basename(built));
+    try {
+      await File(built).rename(kept);
+    } on FileSystemException {
+      await File(built).copy(kept);
+    }
+    return kept;
+  }
+}
+
+/// The rebuilds of one patch run, by package ([HostPackage.key]), under
+/// [root]; [finish] removes them.
+class SoRebuilds {
+  SoRebuilds(this.root);
+  final String root;
+  final _rebuilds = <String, SoRebuild>{};
+
+  SoRebuild of(HostPackage package) => _rebuilds.putIfAbsent(
+    package.key,
+    () => SoRebuild(p.join(root, '${_rebuilds.length}')),
+  );
+
+  Future<void> finish() async {
+    _rebuilds.clear();
+    await rejectLinks(root);
+    if (await Directory(root).exists()) {
+      await Directory(root).deleteRetry(recursive: true);
+    }
+  }
+}
+
+/// An SO host's patch: the host's package rebuilt from the changed sources
+/// with the same engines, flavor, versionCode, host policies and generated
+/// entry, every ABI of it (so each libapp.so is reproduced as the host's).
+/// It ships the slot's ABI's rebuilt libapp.so; the package's flutter assets
+/// are the bundle the shared resource step compares with the release.
 class LibappProducer implements CodeProducer {
   LibappProducer(this.run);
   final PatchRun run;
   late final HostPolicy policy;
+  late final HostPackage package;
   late final BuildPipeline builder;
 
   PatchPipeline get _p => run.pipeline;
@@ -29,10 +97,12 @@ class LibappProducer implements CodeProducer {
   @override
   Future<void> prepare() async {
     final resolved = run.resolved;
+    // The engine of the slot's own ABI made its release (and fingerprint).
+    final engine = _p.engines[AndroidAbi.of(resolved.abi)];
     require(
       resolved.compile['flutter_version'] == _p.sdk.version &&
           resolved.compile['engine_commit'] == _p.sdk.engine &&
-          resolved.buildId == _p.engine?['build_id'],
+          resolved.buildId == engine?['build_id'],
       'PATCH_BASELINE_INCOMPATIBLE',
       'SDK or engine build differs from the release',
     );
@@ -40,6 +110,21 @@ class LibappProducer implements CodeProducer {
       await File(p.join(resolved.releaseRoot, 'host_policy.json'))
           .readAsString(),
     );
+    require(
+      policy.fields['abi'] == resolved.abi,
+      'PATCH_BASELINE_INCOMPATIBLE',
+      'release-${resolved.slot} has the host policy of '
+          '${policy.fields['abi']}.',
+    );
+    package = HostPackage.of(resolved);
+    for (final abi in package.abis) {
+      require(
+        _p.engines.containsKey(abi),
+        'ENGINE_ARTIFACT_MISSING',
+        'Flutter ${_p.sdk.version} has no published ${abi.engineKind} '
+            'release.',
+      );
+    }
     final android = await resolveAndroidSdk(
       _p.commands,
       _p.sdk.host,
@@ -53,10 +138,10 @@ class LibappProducer implements CodeProducer {
       _p.tool,
       _p.cache,
       await selectAapt(android, _p.sdk.host),
-      _p.engine!,
+      _p.engines[package.abis.first]!,
       _p.baselines,
       {for (final release in builtWith(resolved)) release.kind: release},
-      engines: {AndroidAbi.of(policy.fields['abi']!): _p.engine!},
+      engines: {for (final abi in package.abis) abi: _p.engines[abi]!},
     );
   }
 
@@ -69,6 +154,13 @@ class LibappProducer implements CodeProducer {
     final req = run.req, work = run.work, receipt = run.receipt;
     final step = builder.runner(work, () => run.phase);
     run.phase = 'apk';
+    final abi = AndroidAbi.of(policy.fields['abi']!);
+    // Each host of the package has the slot's policy with its own ABI, as
+    // the build gave them ([BuildRequest.policies]).
+    final policies = {
+      for (final each in package.abis)
+        each: each == abi ? policy : policy.withAbi(each.name),
+    };
     final request = BuildRequest(
       project: run.project,
       output: p.join(work, 'unused'),
@@ -76,41 +168,57 @@ class LibappProducer implements CodeProducer {
       target: run.target,
       flavor: req.flavor == 'default' ? null : req.flavor,
       versionCode: req.minBuild.toString(),
-      hostPolicy: policy,
+      hostPolicy: policies[package.abis.first]!,
+      abis: package.abis,
     );
     final host = p.join(work, 'host');
-    await Directory(host).create();
-    final fingerprint = run.resolved.fingerprint;
-    // The one host of the release slot.
-    final abi = AndroidAbi.of(policy.fields['abi']!);
+    final dirs = package.abis.length == 1
+        ? {abi: host}
+        : {for (final each in package.abis) each: p.join(host, each.name)};
+    for (final dir in dirs.values) {
+      await Directory(dir).create(recursive: true);
+    }
     final trust = await builder.writeHostTrust(
       run.project,
-      {abi: host},
-      {abi: policy},
-      {abi: fingerprint},
+      dirs,
+      policies,
+      package.fingerprints,
     );
-    final target = await writeBootstrapEntry(
-      run.project,
-      bootstrapSource(
-        run.app,
-        run.target.substring(4),
-        {abi.name: fingerprint},
-        receipt['public_key'] as String,
-        modules: false,
-      ),
-    );
-    final apk = await builder.assembleAndroid(
-      step,
-      run.project,
-      request,
-      target,
-      const [],
-      run.inputs,
-    );
+    final rebuild = _p.rebuilds.of(package);
+    final apk = await rebuild.apk(() async {
+      final target = await writeBootstrapEntry(
+        run.project,
+        bootstrapSource(
+          run.app,
+          run.target.substring(4),
+          {
+            for (final each in package.abis)
+              each.name: package.fingerprints[each]!,
+          },
+          receipt['public_key'] as String,
+          modules: false,
+        ),
+      );
+      final built = await builder.assembleAndroid(
+        step,
+        run.project,
+        request,
+        target,
+        const [],
+        run.inputs,
+      );
+      if (run.inputs.obfuscate) {
+        await copySymbols(
+          BuildInputs.symbolsDir(run.project),
+          rebuild.symbols,
+        );
+      }
+      return built;
+    });
     run.phase = 'verify-apk';
     final info = (await builder.verifyPackage(
       apk,
-      {abi: host},
+      dirs,
       request,
       trust,
     ))[abi]!;
@@ -133,7 +241,7 @@ class LibappProducer implements CodeProducer {
     final hostFiles = (receipt['resources'] as Map?)?['files'] as Map?;
     return PatchCode(
       kind: 'libapp',
-      file: p.join(host, 'libapp.so'),
+      file: p.join(dirs[abi]!, 'libapp.so'),
       bundle: bundle,
 
       fonts: (payload) => payload.collectFonts(
@@ -141,9 +249,7 @@ class LibappProducer implements CodeProducer {
         hostFiles: hostFiles ?? const {},
         wholeFamilies: true,
       ),
-      symbols: run.inputs.obfuscate
-          ? BuildInputs.symbolsDir(run.project)
-          : null,
+      symbols: run.inputs.obfuscate ? rebuild.symbols : null,
     );
   }
 }

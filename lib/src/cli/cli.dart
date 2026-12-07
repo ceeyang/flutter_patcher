@@ -118,6 +118,16 @@ ArgParser parser() {
     ..addMultiOption(
       'assets',
       help: 'Asset keys to override; omitted selects changed assets.',
+    )
+    ..addOption(
+      'target-platform',
+      valueHelp: 'android-arm64,android-arm',
+      help:
+          'Android only: patch just these ABIs\' hosts, comma-separated '
+          'android-arm64 (arm64-v8a) and/or android-arm (armeabi-v7a); '
+          'default every ABI the build archived for the flavor and '
+          'versionCode. Several hosts get one output directory each, '
+          '<out>/<abi>/.',
     );
   _defineOptions(
     patch,

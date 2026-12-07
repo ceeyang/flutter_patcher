@@ -24,9 +24,11 @@ import 'patch/pipeline.dart';
 /// `patch`: the patch layer makes a draft from the source and the host's
 /// baseline, never touching a key; this command then seals it as the file
 /// devices take, signing it when the host trusts a key this machine has.
-/// With `--withdraw` it seals a withdrawal of the host instead.
+/// With `--withdraw` it seals a withdrawal of the host instead. An Android
+/// build of several ABIs is a host per ABI: each gets its own patch.
 Future<int> patchCommand(ArgResults args) async {
   RandomAccessFile? lock;
+  PatchPipeline? pipeline;
   try {
     require(
       args.rest.length == 1 &&
@@ -36,6 +38,7 @@ Future<int> patchCommand(ArgResults args) async {
     );
     // iOS patches compile Dart only, so every supported host makes them.
     final platform = args.rest.single;
+    final requested = _requestedAbis(args, platform);
 
     requireSupportedHost(target: platform);
     final withdraw = args['withdraw'] == true;
@@ -68,7 +71,6 @@ Future<int> patchCommand(ArgResults args) async {
     // The host this patch is for: by default the build this project builds.
     final versionCode =
         args['version-code'] as String? ?? await buildNumber(project);
-    final abi = platform == 'ios' ? 'ios-arm64' : 'arm64-v8a';
     await rejectLinks(p.join(cache, 'doctor.lock'));
     lock = await File(p.join(cache, 'doctor.lock')).open(mode: FileMode.append);
     await lock.lock(FileLock.blockingExclusive);
@@ -94,28 +96,38 @@ Future<int> patchCommand(ArgResults args) async {
               commands,
             ),
     );
-    final ResolvedRelease resolved;
-    try {
-      resolved = await baselines.resolve(
-        flavor,
-        versionCode,
-        abi: abi,
-        expectedFingerprint: args['fingerprint'] as String?,
-        // A withdrawal compiles nothing: any Flutter version writes it.
-        sdkRoot: withdraw ? null : sdk.root,
-      );
-    } on Failure catch (e) {
-      // The baseline is sound; it is the SDK that is another one.
-      if (e.code == 'BASELINE_INVALID' &&
-          e.message.startsWith('Selected SDK')) {
-        throw Failure(
-          'PATCH_BASELINE_INCOMPATIBLE',
-          'SDK differs from baseline: Flutter ${sdk.version} did not build '
-              'this host',
+    final fingerprint = args['fingerprint'] as String?;
+    Future<ResolvedRelease> resolve(String abi) async {
+      try {
+        return await baselines.resolve(
+          flavor,
+          versionCode,
+          abi: abi,
+          expectedFingerprint: fingerprint,
+          // A withdrawal compiles nothing: any Flutter version writes it.
+          sdkRoot: withdraw ? null : sdk.root,
         );
+      } on Failure catch (e) {
+        // The baseline is sound; it is the SDK that is another one.
+        if (e.code == 'BASELINE_INVALID' &&
+            e.message.startsWith('Selected SDK')) {
+          throw Failure(
+            'PATCH_BASELINE_INCOMPATIBLE',
+            'SDK differs from baseline: Flutter ${sdk.version} did not build '
+                'this host',
+          );
+        }
+        rethrow;
       }
-      rethrow;
     }
+
+    final slots = await resolveSlots(
+      platform,
+      resolve,
+      requested: requested,
+      byFingerprint: fingerprint != null,
+    );
+    final abis = slots.keys.toList();
     final output = p.absolute(
       args['out'] as String? ??
           p.join(
@@ -124,22 +136,25 @@ Future<int> patchCommand(ArgResults args) async {
           ),
     );
     if (withdraw) {
-      final policy = await hostPolicyOf(resolved);
-      final result = await writeWithdrawal(output, {
-        'status': 'withdrawal_created',
-        'scope': hostScope(policy, resolved.fingerprint),
-        'patch_key': policy.patchKey,
-        'platform': platform,
-        'abi': abi,
-        'strategy': resolved.strategy,
-        'fingerprint': resolved.fingerprint,
-      }, config);
+      final result = await patchEach(output, abis, (abi, out) async {
+        final resolved = slots[abi]!;
+        final policy = await hostPolicyOf(resolved);
+        return writeWithdrawal(out, {
+          'status': 'withdrawal_created',
+          'scope': hostScope(policy, resolved.fingerprint),
+          'patch_key': policy.patchKey,
+          'platform': platform,
+          'abi': abi,
+          'strategy': resolved.strategy,
+          'fingerprint': resolved.fingerprint,
+        }, config);
+      }, withdraw: true);
       stdout.writeln(jsonEncode({'command': 'patch', ...result}));
       return 0;
     }
-    final request = PatchRequest(
+    PatchRequest request(String abi, String output) => PatchRequest(
       project: project,
-      fingerprint: args['fingerprint'] as String?,
+      fingerprint: fingerprint,
       flavor: flavor,
 
       output: output,
@@ -152,9 +167,23 @@ Future<int> patchCommand(ArgResults args) async {
       defines: defines,
       assets: (args['assets'] as List).cast<String>(),
       platform: platform,
+      abi: abi,
       offline: offline,
     );
-    await request.validate();
+    String outputOf(String abi) =>
+        abis.length == 1 ? output : p.join(output, abi);
+    if (abis.length > 1) {
+      await rejectLinks(output);
+      require(
+        await FileSystemEntity.type(output, followLinks: false) ==
+            FileSystemEntityType.notFound,
+        'PATCH_CONFIG_INVALID',
+        'Use a new output directory',
+      );
+    }
+    for (final abi in abis) {
+      await request(abi, outputOf(abi)).validate();
+    }
     // A patch uses the releases its host was built with, never newer ones,
     // but for a tools release the index replaces.
     final store = ArtifactStore(
@@ -163,38 +192,59 @@ Future<int> patchCommand(ArgResults args) async {
       Uri.parse(args['index-url'] as String),
       Downloads(offline: offline),
     );
-    await store.selectBuilt(builtWith(resolved), sdk.version);
-    // The Android engine serves only SO rebuilds; an iOS patch needs none.
-    final engine = platform == 'android'
-        ? await store.obtain('engine', sdk)
-        : null;
+    await store.selectBuilt(
+      platform == 'android'
+          ? releasesToSelect(slots)
+          : builtWith(slots.values.single),
+      sdk.version,
+    );
+    // An Android patch rebuilds (SO) or bundles with the engines of its
+    // hosts' packages; an iOS patch needs none.
+    final engines = <AndroidAbi, Map<String, dynamic>>{
+      if (platform == 'android')
+        for (final abi in engineAbis(slots))
+          abi: await store.obtain(abi.engineKind, sdk),
+    };
+    checkEnginesCompatible(engines);
     await store.obtain('tools', sdk);
     trace('artifacts');
     final managed = await EnvironmentBuilder(cache, commands, offline: offline)
-        .prepare(
-          sdk,
-          store,
-          android: engine == null ? null : {AndroidAbi.arm64: engine},
-        );
+        .prepare(sdk, store, android: engines.isEmpty ? null : engines);
     trace('managed sdk');
-    final result =
-        await PatchPipeline(
-          commands,
-          sdk,
-          managed,
-          store.file(sdk, 'tools', 'flutter_patcher_tools-${sdk.version}.dill'),
-          cache,
-          baselines,
-          engine: engine,
-        ).patch(
-          request,
-          resolved,
+    final patcher = pipeline = PatchPipeline(
+      commands,
+      sdk,
+      managed,
+      store.file(sdk, 'tools', 'flutter_patcher_tools-${sdk.version}.dill'),
+      cache,
+      baselines,
+      engines: engines,
+    );
+    final result = await patchEach(
+      output,
+      abis,
+      (abi, out) async => located(
+        await patcher.patch(
+          request(abi, out),
+          slots[abi]!,
           seal: (dir, report) => sealOutput(dir, report, config),
+        ),
+      ),
+    );
+    final each = abis.length == 1
+        ? {'': result}
+        : {
+            for (final e in (result['patches'] as Map).entries)
+              '${e.key}: ': e.value as Map,
+          };
+    for (final patch in each.entries) {
+      for (final warning in patch.value['warnings'] as List? ?? const []) {
+        stderr.writeln(
+          'WARNING: ${patch.key}${warning['code']}: ${warning['message']}',
         );
-    for (final warning in result['warnings'] as List? ?? const []) {
-      stderr.writeln('WARNING: ${warning['code']}: ${warning['message']}');
+      }
     }
-    stdout.writeln(jsonEncode({'command': 'patch', ...located(result)}));
+    stdout.writeln(jsonEncode({'command': 'patch', ...result}));
     return 0;
   } catch (error) {
     final failure = error is Failure
@@ -211,11 +261,168 @@ Future<int> patchCommand(ArgResults args) async {
     );
     return 2;
   } finally {
+    await pipeline?.rebuilds.finish();
     if (lock != null) {
       await lock.unlock();
       await lock.close();
     }
   }
+}
+
+/// The Android ABIs `--target-platform` narrows a patch to; null without
+/// it. An iOS host takes none.
+List<AndroidAbi>? _requestedAbis(ArgResults args, String platform) {
+  final value = args['target-platform'] as String?;
+  if (value == null) return null;
+  require(
+    platform == 'android',
+    'PATCH_CONFIG_INVALID',
+    '--target-platform is for Android patches; an iOS host is ios-arm64.',
+  );
+  try {
+    return AndroidAbi.parseTargetPlatforms(value);
+  } on Failure catch (e) {
+    throw Failure('PATCH_CONFIG_INVALID', e.message);
+  }
+}
+
+/// The release slots a patch is for, by ABI in canonical order, through
+/// [resolve]. iOS has one. An Android patch is for every ABI slot archived
+/// ([requested] narrows it, and each of those must be), or with a
+/// fingerprint ([byFingerprint]) for the first slot of that host. No slot
+/// fails as arm64-v8a's alone always did.
+Future<Map<String, ResolvedRelease>> resolveSlots(
+  String platform,
+  Future<ResolvedRelease> Function(String abi) resolve, {
+  List<AndroidAbi>? requested,
+  bool byFingerprint = false,
+}) async {
+  if (platform == 'ios') return {'ios-arm64': await resolve('ios-arm64')};
+  final slots = <String, ResolvedRelease>{};
+  Failure? missing;
+  for (final abi in requested ?? AndroidAbi.all) {
+    try {
+      slots[abi.name] = await resolve(abi.name);
+    } on Failure catch (e) {
+      final absent =
+          e.code == 'BASELINE_NOT_FOUND' ||
+          (byFingerprint && e.code == 'BASELINE_FINGERPRINT_MISMATCH');
+      if (requested != null || !absent) rethrow;
+      missing ??= e;
+      continue;
+    }
+    // A fingerprint is one host's.
+    if (byFingerprint && requested == null) break;
+  }
+  if (slots.isEmpty) throw missing!;
+  return slots;
+}
+
+/// The Android ABIs of every package [slots]' hosts were built in, in
+/// canonical order: the engines their patches use. A package is rebuilt
+/// whole, even when a patch is for some of its hosts only.
+List<AndroidAbi> engineAbis(Map<String, ResolvedRelease> slots) {
+  final used = {
+    for (final resolved in slots.values) ...HostPackage.of(resolved).abis,
+  };
+  return [
+    for (final abi in AndroidAbi.all)
+      if (used.contains(abi)) abi,
+  ];
+}
+
+/// The artifact releases [slots]' Android hosts were built with that their
+/// patches use: tools, and the engine of each ABI of their packages. A
+/// release a receipt records for an ABI its package lacks is left out. The
+/// hosts must agree on every release they share.
+Iterable<ArtifactRelease> releasesToSelect(
+  Map<String, ResolvedRelease> slots,
+) {
+  final selected = <String, ArtifactRelease>{};
+  for (final resolved in slots.values) {
+    final kinds = {
+      'tools',
+      for (final abi in HostPackage.of(resolved).abis) abi.engineKind,
+    };
+    for (final release in builtWith(resolved)) {
+      if (!kinds.contains(release.kind)) continue;
+      final other = selected[release.kind];
+      require(
+        other == null ||
+            (other.tag == release.tag &&
+                other.manifestSha256 == release.manifestSha256),
+        'PATCH_BASELINE_INCOMPATIBLE',
+        'The hosts of ${slots.keys.join(' and ')} were built with different '
+            '${release.kind} releases; patch each alone with '
+            '--target-platform.',
+      );
+      selected[release.kind] = release;
+    }
+  }
+  return selected.values;
+}
+
+/// Writes each ABI's patch (or withdrawal) with [one] into its output and
+/// returns what to report. A host alone's output is [output] itself, as
+/// always; several hosts' are `<output>/<abi>/` each, and [output] appears
+/// only once every one of them succeeded.
+Future<Map<String, Object?>> patchEach(
+  String output,
+  List<String> abis,
+  Future<Map<String, Object?>> Function(String abi, String output) one, {
+  bool withdraw = false,
+}) async {
+  if (abis.length == 1) return one(abis.single, output);
+  await rejectLinks(output);
+  require(
+    await FileSystemEntity.type(output, followLinks: false) ==
+        FileSystemEntityType.notFound,
+    'PATCH_CONFIG_INVALID',
+    'Use a new output directory',
+  );
+  final pending = temporaryName(output);
+  final results = <String, Map<String, Object?>>{};
+  try {
+    await Directory(pending).create(recursive: true);
+    for (final abi in abis) {
+      try {
+        results[abi] = await one(abi, p.join(pending, abi));
+      } on PatchFailure catch (e) {
+        throw PatchFailure(e.code, '$abi: ${e.message}', {
+          ...e.details,
+          'abi': abi,
+        });
+      } on Failure catch (e) {
+        throw Failure(e.code, '$abi: ${e.message}');
+      }
+    }
+    await rejectLinks(output);
+    require(
+      await FileSystemEntity.type(output, followLinks: false) ==
+          FileSystemEntityType.notFound,
+      'PATCH_CONFIG_INVALID',
+      'Output appeared during compilation',
+    );
+    await Directory(pending).renameRetry(output);
+  } catch (_) {
+    if (await Directory(pending).exists()) {
+      await Directory(pending).deleteRetry(recursive: true);
+    }
+    rethrow;
+  }
+  String moved(String path) => p.join(output, p.relative(path, from: pending));
+  return {
+    'status': withdraw ? 'withdrawals_created' : 'patches_created',
+    'output': output,
+    'patches': {
+      for (final entry in results.entries)
+        entry.key: {
+          ...entry.value,
+          for (final key in const ['output', 'file'])
+            if (entry.value[key] case final String path) key: moved(path),
+        },
+    },
+  };
 }
 
 /// Seals the draft in [dir], or the withdrawal [report] is, numbered now, as

@@ -10,6 +10,9 @@ import 'package:flutter_patcher/src/cli/baseline/repository.dart';
 import 'package:flutter_patcher/src/cli/baseline/split.dart';
 import 'package:flutter_patcher/src/cli/build/defines.dart';
 import 'package:flutter_patcher/src/cli/build/host_policy.dart';
+import 'package:flutter_patcher/src/cli/patch/libapp.dart';
+import 'package:flutter_patcher/src/cli/patch/pipeline.dart';
+import 'package:flutter_patcher/src/cli/sdk/abis.dart';
 
 import 'baseline_test.dart' as base;
 import 'release_fixture.dart';
@@ -166,6 +169,73 @@ void main() {
     }
     // The same slot alone is another release.
     await expectLater(saveSo(), fails('BASELINE_RELEASE_CONFLICT'));
+  });
+
+  test('the SO slots of one package rebuild it once per patch run', () async {
+    final v7a = policy(change: {'abi': 'armeabi-v7a'});
+    final m = base.metadata();
+    String fp(HostPolicy host) => soFingerprint(
+      m['flutter_version'] as String,
+      m['engine_commit'] as String,
+      m['build_id'] as String,
+      host.digest,
+    );
+    final package = {
+      'package_abis': ['arm64-v8a', 'armeabi-v7a'],
+      'host_fingerprints': {
+        'arm64-v8a': fp(policy()),
+        'armeabi-v7a': fp(v7a),
+      },
+    };
+    for (final host in [policy(), v7a]) {
+      await saveSo(host: host, receipt: package);
+    }
+    final fresh = BaselineRepository(p.join(f.temp.path, 'fresh'), f.store);
+    final rebuilds = SoRebuilds(p.join(f.temp.path, 'rebuild'));
+    final project = p.join(f.temp.path, 'so-work');
+    var builds = 0;
+    final apks = <String>[];
+    for (final abi in ['arm64-v8a', 'armeabi-v7a']) {
+      final resolved = await fresh.resolve('prod', '42', abi: abi);
+      final hosts = HostPackage.of(resolved);
+      expect(hosts.abis, [AndroidAbi.arm64, AndroidAbi.armeabiV7a]);
+      // Each run copies the project anew where the last one built.
+      if (await Directory(project).exists()) {
+        await Directory(project).delete(recursive: true);
+      }
+      final apk = File(p.join(project, 'build/app-release.apk'));
+      apks.add(
+        await rebuilds.of(hosts).apk(() async {
+          builds++;
+          await apk.create(recursive: true);
+          await apk.writeAsString('both ABIs');
+          return apk.path;
+        }),
+      );
+    }
+    expect(builds, 1);
+    expect(apks[0], apks[1]);
+    expect(p.isWithin(project, apks[0]), isFalse);
+    expect(await File(apks[1]).readAsString(), 'both ABIs');
+    // A host built alone is another package, rebuilt on its own.
+    final alone = HostPackage([AndroidAbi.arm64], {
+      AndroidAbi.arm64: fp(policy()),
+    });
+    final both = HostPackage.of(await fresh.resolve('prod', '42'));
+    expect(rebuilds.of(alone), isNot(same(rebuilds.of(both))));
+    expect(rebuilds.of(both), same(rebuilds.of(both)));
+    await rebuilds.finish();
+    expect(Directory(p.join(f.temp.path, 'rebuild')).existsSync(), isFalse);
+  });
+
+  test('a failed rebuild is not reused', () async {
+    final rebuilds = SoRebuild(p.join(f.temp.path, 'one'));
+    await expectLater(
+      rebuilds.apk(() async => throw Failure('BUILD_STEP_FAILED', 'no')),
+      fails('BUILD_STEP_FAILED'),
+    );
+    final apk = File(p.join(f.temp.path, 'built.apk'))..writeAsStringSync('x');
+    expect(await File(await rebuilds.apk(() async => apk.path)).readAsString(), 'x');
   });
 
   test('policy strategy, key and identity must match the SO release', () async {

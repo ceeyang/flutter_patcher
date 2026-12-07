@@ -7,10 +7,15 @@ import '../core.dart';
 import '../baseline/manifest.dart';
 import '../build/pins.dart';
 import '../build/virtual_paths.dart';
+import '../sdk/abis.dart';
 import 'hooks.dart';
 import 'pipeline.dart';
 import 'rules.dart';
 import 'sources.dart';
+
+/// The `flutter build bundle --target-platform` of [req]'s host.
+String bundleTargetPlatform(PatchRequest req) =>
+    req.platform == 'ios' ? 'ios' : AndroidAbi.of(req.abi).targetPlatform;
 
 typedef _Module = ({
   Map<String, Object?> remap,
@@ -329,7 +334,7 @@ class BytecodeProducer implements CodeProducer {
           '--release',
           '--no-pub',
           '--target-platform',
-          req.platform == 'ios' ? 'ios' : 'android-arm64',
+          bundleTargetPlatform(req),
           '--target',
           run.target,
           ...options,

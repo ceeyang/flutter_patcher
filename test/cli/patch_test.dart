@@ -11,12 +11,29 @@ import 'package:path/path.dart' as p;
 import 'package:archive/archive.dart';
 import 'package:flutter_patcher/src/bootstrap/patch_archive.dart';
 import 'package:flutter_patcher/src/cli/core.dart';
+import 'package:flutter_patcher/src/cli/patch/bytecode.dart';
 import 'package:flutter_patcher/src/cli/patch/sources.dart';
 import 'package:flutter_patcher/src/cli/patch/package.dart';
+import 'package:flutter_patcher/src/cli/patch/pipeline.dart';
 import 'package:flutter_patcher/src/cli/publish/seal.dart';
 import 'package:flutter_patcher/src/cli/sdk/package_inputs.dart';
 
 void main() {
+  test('a patch request is for one ABI\'s host; its bundle builds for it', () {
+    PatchRequest request(String platform, String abi) => PatchRequest(
+      project: 'app',
+      output: 'out',
+      moduleId: 1,
+      minBuild: 7,
+      platform: platform,
+      abi: abi,
+    );
+    expect(request('android', 'armeabi-v7a').abi, 'armeabi-v7a');
+    expect(bundleTargetPlatform(request('android', 'arm64-v8a')), 'android-arm64');
+    expect(bundleTargetPlatform(request('android', 'armeabi-v7a')), 'android-arm');
+    expect(bundleTargetPlatform(request('ios', 'ios-arm64')), 'ios');
+  });
+
   test('nested comments and runtime interpolation are not rewritten', () {
     const source =
         '/* outer /* nested */ import "package:app/comment.dart"; */\n'

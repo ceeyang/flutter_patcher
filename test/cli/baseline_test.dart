@@ -12,6 +12,7 @@ import 'host_tools.dart';
 
 import 'package:flutter_patcher/src/cli/core.dart';
 import 'package:flutter_patcher/src/cli/baseline/archive.dart';
+import 'package:flutter_patcher/src/cli/baseline/command.dart';
 import 'package:flutter_patcher/src/cli/baseline/manifest.dart';
 import 'package:flutter_patcher/src/cli/baseline/repository.dart';
 import 'package:flutter_patcher/src/cli/baseline/split.dart';
@@ -161,6 +162,17 @@ void main() {
     store = CountingStore(FileBaselineStore(storePath));
     repository = BaselineRepository(p.join(temp.path, 'cache-a'), store);
   });
+  test('--abi names a release slot of any host ABI', () {
+    for (final abi in ['arm64-v8a', 'armeabi-v7a', 'ios-arm64']) {
+      expect(baselineOptions().parse(['--abi', abi])['abi'], abi);
+    }
+    expect(baselineOptions().parse(const [])['abi'], 'arm64-v8a');
+    expect(
+      () => baselineOptions().parse(['--abi', 'x86']),
+      throwsA(isA<FormatException>()),
+    );
+  });
+
   // Preserve these small test fixtures for diagnosis; no existing files removed.
   test('fingerprint fixed vector and every input participates', () {
     final value = fingerprint('1' * 64, '2' * 40, '3' * 64, '3.47.2');

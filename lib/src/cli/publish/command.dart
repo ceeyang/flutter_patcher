@@ -64,7 +64,9 @@ Future<int> publishCommand(ArgResults args) async {
 
 /// Seals a patch output's draft, or a withdrawal of its host, numbered now,
 /// as the patch file devices take and writes it to the project's store as
-/// `<fileName>`, replacing the file there only with a newer one.
+/// `<fileName>`, replacing the file there only with a newer one. An output
+/// of a package of several hosts ([hostOutputs]) publishes each host's, in
+/// canonical ABI order, under one sequence.
 Future<Map<String, dynamic>> publication(ArgResults args) async {
   requireSupportedHost();
   require(
@@ -85,12 +87,91 @@ Future<Map<String, dynamic>> publication(ArgResults args) async {
     'PUBLISH_CONFIG_INVALID',
     'No patch to publish; run patch first or pass --patch.',
   );
+  final hosts = await hostOutputs(directory!);
   require(
-    await File(p.join(directory!, 'patch.json')).exists(),
+    hosts.isNotEmpty,
     'PUBLISH_CONFIG_INVALID',
     '$directory is not a patch output: it has no patch.json. Pass the '
         'directory patch wrote, or drop --patch for the latest one.',
   );
+  final seq = args['seq'] == null
+      ? sequenceNow()
+      : int.tryParse(args['seq'] as String) ?? 0;
+  final single = hosts.length == 1 && hosts.single == directory;
+
+  /// [step] for the host of [dir]; a failure names its ABI when the output
+  /// has several hosts.
+  Future<T> each<T>(String dir, Future<T> Function() step) async {
+    try {
+      return await step();
+    } on Failure catch (e) {
+      if (single) rethrow;
+      throw Failure(e.code, '${p.basename(dir)}: ${e.message}');
+    }
+  }
+
+  // Every host's file is sealed before any is written: a host whose key is
+  // not here fails the output, as it fails a host alone.
+  final sealed = <_Sealed>[];
+  for (final host in hosts) {
+    sealed.add(await each(host, () => _seal(host, args, config, seq)));
+  }
+  final Map<String, dynamic> result;
+  if (single) {
+    result = await _publish(sealed.single, args, config);
+  } else {
+    final results = <String, Map<String, dynamic>>{};
+    for (final host in sealed) {
+      results[p.basename(host.directory)] = await each(
+        host.directory,
+        () => _publish(host, args, config),
+      );
+    }
+    final statuses = {for (final r in results.values) r['status']};
+    result = {
+      'status': statuses.length == 1 ? statuses.single : 'mixed',
+      'patch': directory,
+      'publications': results,
+    };
+  }
+  final published = single
+      ? result['status'] == 'published'
+      : (result['publications'] as Map).values.any(
+          (r) => (r as Map)['status'] == 'published',
+        );
+  if (receipt != null && published) {
+    await _requireNew(receipt);
+    await writeObject(receipt, result);
+  }
+  return result;
+}
+
+/// One host's patch output, sealed as the file devices take.
+class _Sealed {
+  _Sealed(
+    this.directory,
+    this.host,
+    this.withdraw,
+    this.signed,
+    this.bytes,
+    this.seq,
+  );
+  final String directory;
+  final Map<String, String> host;
+  final bool withdraw, signed;
+  final List<int> bytes;
+  final int seq;
+  String get name => patchFileName(host);
+}
+
+/// Seals the draft, or a withdrawal of the host, of one host's output
+/// [directory] as [seq], signed when its host trusts a key.
+Future<_Sealed> _seal(
+  String directory,
+  ArgResults args,
+  ProjectConfig config,
+  int seq,
+) async {
   final report = await readObject(p.join(directory, 'patch.json'));
   final scope = report['scope'], patchKey = report['patch_key'];
   require(
@@ -103,10 +184,6 @@ Future<Map<String, dynamic>> publication(ArgResults args) async {
   final withdraw =
       args['withdraw'] == true || report['status'] == 'withdrawal_created';
   final host = Map<String, String>.from(scope as Map);
-  final name = patchFileName(host);
-  final seq = args['seq'] == null
-      ? sequenceNow()
-      : int.tryParse(args['seq'] as String) ?? 0;
   checkSeq(seq);
   final signer = patchKey == '-'
       ? null
@@ -122,6 +199,18 @@ Future<Map<String, dynamic>> publication(ArgResults args) async {
     signer: signer,
     seq: seq,
   );
+  return _Sealed(directory, host, withdraw, signer != null, bytes, seq);
+}
+
+/// Writes [sealed] to the project's store unless the store holds it already
+/// or a newer file of its host; asks first unless --yes.
+Future<Map<String, dynamic>> _publish(
+  _Sealed sealed,
+  ArgResults args,
+  ProjectConfig config,
+) async {
+  final name = sealed.name, host = sealed.host, seq = sealed.seq;
+  final withdraw = sealed.withdraw, directory = sealed.directory;
   final cache = managedCache(null);
   await Directory(cache).create(recursive: true);
   final work = await RunWork.create(p.join(cache, 'publish'));
@@ -146,7 +235,7 @@ Future<Map<String, dynamic>> publication(ArgResults args) async {
       'action': withdraw ? 'withdraw' : 'publish',
       'file': name,
       'store': config.store,
-      'signed': signer != null,
+      'signed': sealed.signed,
     };
     if (current != null && current.fingerprint == host['fingerprint']) {
       // A sequence changes the payload too: compare the drafts it carries.
@@ -181,7 +270,7 @@ Future<Map<String, dynamic>> publication(ArgResults args) async {
       return {...summary, 'status': 'preview', 'seq': seq};
     }
     require(
-      await store.write(name, bytes, existing?.token),
+      await store.write(name, sealed.bytes, existing?.token),
       'PUBLISH_CONFLICT',
       '$name changed in the store while publishing; publish again.',
     );
@@ -195,10 +284,6 @@ Future<Map<String, dynamic>> publication(ArgResults args) async {
       'Devices see this file once it is at ${config.url}/$name: upload '
       '${p.join(store.toFilePath(), name)} there.',
     );
-  }
-  if (receipt != null) {
-    await _requireNew(receipt);
-    await writeObject(receipt, result);
   }
   return result;
 }

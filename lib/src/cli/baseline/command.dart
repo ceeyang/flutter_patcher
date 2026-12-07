@@ -5,6 +5,7 @@ import 'package:args/args.dart';
 import 'package:path/path.dart' as p;
 
 import '../core.dart';
+import '../build/host_policy.dart';
 import '../sdk/host.dart';
 import 'manifest.dart';
 import 'repository.dart';
@@ -40,7 +41,12 @@ ArgParser baselineOptions() => ArgParser()
   )
   ..addOption('flavor', defaultsTo: 'default')
   ..addOption('version-code')
-  ..addOption('abi', defaultsTo: 'arm64-v8a');
+  ..addOption(
+    'abi',
+    allowed: platformOfAbi.keys,
+    defaultsTo: 'arm64-v8a',
+    help: 'The host of the release slot; each ABI of a package is its own.',
+  );
 
 Future<int> baselineCommand(ArgResults args) async {
   try {

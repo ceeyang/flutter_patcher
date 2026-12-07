@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../core.dart';
+import '../sdk/abis.dart';
 import '../../patch_file.dart';
 
 /// What a finished output of `patch` is: a patch, or a withdrawal of its
@@ -29,9 +30,22 @@ Future<List<String>> patchOutputs(String project) async {
     ..sort();
 }
 
-/// The newest finished output `patch` wrote to [project].
+/// The newest finished output `patch` wrote to [project]: one host's, or a
+/// package's of several ([hostOutputs]).
 Future<String?> latestPatchOutput(String project) async =>
     (await patchOutputs(project)).lastOrNull;
+
+/// The directories of [output] holding one host's patch or withdrawal
+/// (`patch.json`): [output] itself, or for a package of several hosts its
+/// `<abi>/` directories in canonical order. Empty when it is neither.
+Future<List<String>> hostOutputs(String output) async {
+  if (await File(p.join(output, 'patch.json')).exists()) return [output];
+  return [
+    for (final abi in AndroidAbi.all)
+      if (await File(p.join(output, abi.name, 'patch.json')).exists())
+        p.join(output, abi.name),
+  ];
+}
 
 /// The newest output of one host and the file in it devices take.
 class HostFile {
@@ -49,7 +63,10 @@ class HostFile {
 /// has no file: it never falls back to an older patch.
 Future<Map<String, HostFile>> latestFiles(String project) async {
   final files = <String, HostFile>{};
-  for (final output in await patchOutputs(project)) {
+  for (final output in [
+    for (final each in await patchOutputs(project))
+      ...await hostOutputs(each),
+  ]) {
     final Map<String, dynamic> report;
     try {
       report = await readObject(p.join(output, 'patch.json'));
