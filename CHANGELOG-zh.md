@@ -19,6 +19,11 @@
 - `publish --patch <dir>` 发布每个架构的子目录：先检查全部，通过后才写入，只询问一次；`status` 可能是 `mixed`。
 - `doctor` 新增检查项 `engine_armeabi_v7a`：所选 Flutter 版本没有该发布时为 `not_run`，检查失败时为 `warning`。
 - 宿主只保留你要求的架构的原生代码；包里含其他架构时仍以 `BUILD_APK_INVALID` 失败。
+- SO 在 `armeabi-v7a` 上验证过，字节码没有。`armeabi-v7a` 宿主的字节码补丁在模拟器测试中加载后崩溃，所以 `build android` 和 `patch android` 遇到 `armeabi-v7a` 的字节码宿主时会给出 `WARNING: ARMEABI_V7A_BYTECODE`；这类宿主请用 `--strategy so` 构建。
+- 字节码补丁只需要它所补架构的引擎发布和 `gen_snapshot`。SO 补丁要重新构建整个包，所以需要包中每个架构的。
+- 不带 `--target-platform` 的 `patch android` 发现宿主所在的包中有架构没有基线时，给出 `WARNING: PATCH_PACKAGE_INCOMPLETE`，并为找到的宿主生成补丁。
+- `doctor --apk` 检查 APK 或 App Bundle 中每个架构的引擎。
+- 制品索引把 `armeabi-v7a` 引擎列在 `current_abis` 下，flutter_patcher 1.1.3 及更早版本会忽略它，因此它们的 `build` 和 `doctor` 照常工作。本版本不认识的发布类型会被跳过。
 
 文档：[build](doc/cli-zh.md#build)
 
@@ -27,7 +32,7 @@
 **变更** · 插件 · 2026-12-08 · 未发布
 
 - 之前：`FlutterPatcher.deviceAbi` 返回设备偏好的 ABI，即 `Build.SUPPORTED_ABIS` 的第一项。
-- 现在：返回 App 进程运行所用的 ABI（`arm64-v8a` 或 `armeabi-v7a`），它决定 App 需要哪个宿主和哪个补丁文件。
+- 现在：返回 App 进程运行所用的 ABI（`arm64-v8a` 或 `armeabi-v7a`），它决定 App 需要哪个宿主和哪个补丁文件。因此在 x86_64 模拟器上运行的 arm64 App 报告 `arm64-v8a`（以前报告 `x86_64`）。
 - 含多个架构的宿主，其发布记录中保存了 `package_abis` 和 `host_fingerprints`。本次变更之前的 flutter_patcher 读不了这种宿主的基线，请用这个版本或更新的版本给它打补丁。只为 `arm64-v8a` 构建的宿主不受影响。
 
 文档：[`deviceAbi`](doc/api-reference-zh.md#deviceabi)

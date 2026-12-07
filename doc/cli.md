@@ -81,6 +81,8 @@ dart run flutter_patcher build android --android-project-arg=store=play
 
 **32-bit ARM**: `--target-platform android-arm` builds an `armeabi-v7a` host, and `--target-platform android-arm64,android-arm` one package with both. Each ABI is a host of its own, with its own host policy (`abi`), fingerprint, baseline and patch file; see [Patch files](#patch-files). A device runs the host of the ABI its app process runs as: a 64-bit process uses the `arm64-v8a` host and a 32-bit one the `armeabi-v7a` host. So an APK with `armeabi-v7a` only, installed on a 64-bit phone, runs as 32-bit and uses the `armeabi-v7a` host.
 
+SO is verified on `armeabi-v7a`; bytecode is not. Bytecode patches for `armeabi-v7a` hosts crashed after loading in emulator tests, so build `armeabi-v7a` hosts with `--strategy so`. A bytecode build or patch for `armeabi-v7a` prints the warning `ARMEABI_V7A_BYTECODE`.
+
 The `armeabi-v7a` engine is a separate release (`engine-armeabi-v7a`) that must be published for your Flutter version. Without it, `build` fails with `ENGINE_ARTIFACT_MISSING` before any Gradle work. When one build needs several engine releases, they must come from the same engine build, or it fails with `ENGINE_MANIFEST_INVALID`. This computer also needs each release's `gen_snapshot` for its operating system, and a release can lack one (`Engine release has no gen_snapshot for host ...`).
 
 **Common options**
@@ -127,6 +129,7 @@ With several ABIs, stdout holds `abis` (the ABIs built, in the order `arm64-v8a`
 |---|---|---|
 | `UNSIGNED` | `flutter_patcher.yaml` has no patch key, or `trust.enabled` is `false` | Set `trust.enabled: true` (run `init` first if there is no key), then build again |
 | `BASELINE_STORE_LOCAL` | The baseline is kept only in the project's `.flutter_patcher/baselines/` | Set `baseline_store`, or pass `--baseline-store` |
+| `ARMEABI_V7A_BYTECODE` | A bytecode host (`--strategy bytecode`, the default) for `armeabi-v7a`: its patches are not verified on 32-bit ARM devices | Build with `--strategy so` |
 
 **Errors**: exit code `2`, with the JSON error on stderr.
 
@@ -229,11 +232,11 @@ The output directory holds the patch file (named as in [Patch files](#patch-file
 | `changed`, `warnings` | For a patch only: what changed, and what to review |
 | `defines` | Only when the patch changes or adds defines: their names, in `changed` and `added` |
 
-**Several ABIs**: when the host has more than one ABI, each gets a complete output of its own in `<out>/<abi>/` (`patch.json`, the patch file and `patch.draft`), and stdout holds one JSON line with `status` `patches_created` (`withdrawals_created` with `--withdraw`), `output`, and `patches`, an object from each ABI to the fields above. One ABI keeps the layout above. A `so` host rebuilds its whole package once per run and reads every ABI's `libapp.so` from it. If one ABI fails, the command fails.
+**Several ABIs**: when the host has more than one ABI, each gets a complete output of its own in `<out>/<abi>/` (`patch.json`, the patch file and `patch.draft`), and stdout holds one JSON line with `status` `patches_created` (`withdrawals_created` with `--withdraw`), `output`, and `patches`, an object from each ABI to the fields above. One ABI keeps the layout above. A `so` host rebuilds its whole package once per run and reads every ABI's `libapp.so` from it, so an SO patch of a package of several ABIs needs every ABI's engine release, and its `gen_snapshot` for this computer, even with `--target-platform`. A bytecode patch needs only those of the ABIs it patches. If one ABI fails, the command fails.
 
 > **Note**: for a signed host on a machine without its private key, `patch` still exits with `0`, with `"file":null`. Check `file` in scripts, or set `FLUTTER_PATCHER_KEYS` in CI.
 
-**Warnings**: the patch is made, with these runtime limits; see [What can be patched](architecture.md#what-can-be-patched): `PATCH_NATIVE_ASSET_READER` (native code still reads the original assets), `PATCH_BACKGROUND_ENTRY` (a background entry point runs the original code), `PATCH_RESOURCE_SIZE` (patch assets stay in memory).
+**Warnings**: the patch is made, with these runtime limits; see [What can be patched](architecture.md#what-can-be-patched): `PATCH_NATIVE_ASSET_READER` (native code still reads the original assets), `PATCH_BACKGROUND_ENTRY` (a background entry point runs the original code), `PATCH_RESOURCE_SIZE` (patch assets stay in memory). Two more concern the hosts of several ABIs: `ARMEABI_V7A_BYTECODE` (a bytecode patch for an `armeabi-v7a` host, not verified on 32-bit ARM devices) and `PATCH_PACKAGE_INCOMPLETE` (the package also carries an ABI that has no baseline, so devices running that ABI get no patch from this run).
 
 **Errors**: exit code `2`, with the JSON error on stderr; a rejected change adds `details`.
 
@@ -397,7 +400,7 @@ By default it checks only the toolchain. Each of these options adds a check:
 | `--project <dir>` | Where the project's private key comes from; on a Mac, also that `CFBundleVersion` in `ios/Runner/Info.plist` is `$(FLUTTER_BUILD_NUMBER)` or a positive integer |
 | `--baseline-store <uri>` | That the baseline store is reachable. Write access is checked by `build` |
 | `--version-code <n>`, `--flavor <name>` | With `--baseline-store`: that this release's baseline is complete |
-| `--apk <file>` | That the engine in the APK or App Bundle (`.aab`) matches the selected Flutter version |
+| `--apk <file>` | That the engine of each ABI in the APK or App Bundle (`.aab`) matches that ABI's engine release for the selected Flutter version |
 | `--json` | Changes no check: prints one JSON report instead of the checklist |
 
 Doctor also checks the `armeabi-v7a` engine, as the check `engine_armeabi_v7a`: `passed` when its release and `gen_snapshot` work, `not_run` when the Flutter version lists no such release, and `warning` when it fails (`android-arm` hosts cannot be built; doctor itself does not fail).

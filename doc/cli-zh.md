@@ -81,6 +81,8 @@ dart run flutter_patcher build android --android-project-arg=store=play
 
 **32 位 ARM**：`--target-platform android-arm` 构建 `armeabi-v7a` 宿主，`--target-platform android-arm64,android-arm` 构建同时含两种架构的一个包。每种架构各是一个宿主，有各自的宿主策略（`abi`）、指纹、基线和补丁文件，见[补丁文件](#补丁文件)。设备运行的是它的 App 进程所属架构的宿主：64 位进程用 `arm64-v8a` 宿主，32 位进程用 `armeabi-v7a` 宿主。所以只含 `armeabi-v7a` 的 APK 装在 64 位手机上，以 32 位运行，用的是 `armeabi-v7a` 宿主。
 
+SO 在 `armeabi-v7a` 上验证过，字节码没有。`armeabi-v7a` 宿主的字节码补丁在模拟器测试中加载后崩溃，所以 `armeabi-v7a` 宿主请用 `--strategy so` 构建。为 `armeabi-v7a` 做字节码构建或补丁时，会给出警告 `ARMEABI_V7A_BYTECODE`。
+
 `armeabi-v7a` 引擎是单独的发布（`engine-armeabi-v7a`），需要为你的 Flutter 版本发布过才行。没有时，`build` 在动用 Gradle 之前就以 `ENGINE_ARTIFACT_MISSING` 失败。一次构建需要多个引擎发布时，它们必须出自同一次引擎构建，否则以 `ENGINE_MANIFEST_INVALID` 失败。本机还需要各个发布中适用于本机操作系统的 `gen_snapshot`，而某个发布可能没有（`Engine release has no gen_snapshot for host ...`）。
 
 **常用选项**
@@ -127,6 +129,7 @@ dart run flutter_patcher build android --android-project-arg=store=play
 |---|---|---|
 | `UNSIGNED` | `flutter_patcher.yaml` 中没有补丁密钥，或 `trust.enabled` 为 `false` | 设置 `trust.enabled: true`（没有密钥时先运行 `init`），然后重新构建 |
 | `BASELINE_STORE_LOCAL` | 基线只保存在项目的 `.flutter_patcher/baselines/` 中 | 设置 `baseline_store`，或传 `--baseline-store` |
+| `ARMEABI_V7A_BYTECODE` | 为 `armeabi-v7a` 构建字节码宿主（`--strategy bytecode`，即默认值）：它的补丁未在 32 位 ARM 设备上验证过 | 用 `--strategy so` 构建 |
 
 **错误**：以 `2` 退出，stderr 输出 JSON 错误。
 
@@ -230,11 +233,11 @@ dart run flutter_patcher patch android --dart-define=API_URL=https://api2.exampl
 | `changed`、`warnings` | 仅补丁：改动了什么，以及需要留意什么 |
 | `defines` | 仅当补丁修改或新增了编译期变量：`changed` 和 `added` 列出变量名 |
 
-**多个架构**：宿主有多个架构时，每个架构在 `<out>/<abi>/` 下各有一份完整的输出（`patch.json`、补丁文件和 `patch.draft`）；stdout 输出一行 JSON，`status` 为 `patches_created`（加 `--withdraw` 时为 `withdrawals_created`），并含 `output` 和 `patches`，后者以架构为键，值是上表的字段。只有一个架构时沿用上面的布局。`so` 宿主每次运行只重新构建一次整个包，并从中读取各架构的 `libapp.so`。任何一个架构失败，命令就失败。
+**多个架构**：宿主有多个架构时，每个架构在 `<out>/<abi>/` 下各有一份完整的输出（`patch.json`、补丁文件和 `patch.draft`）；stdout 输出一行 JSON，`status` 为 `patches_created`（加 `--withdraw` 时为 `withdrawals_created`），并含 `output` 和 `patches`，后者以架构为键，值是上表的字段。只有一个架构时沿用上面的布局。`so` 宿主每次运行只重新构建一次整个包，并从中读取各架构的 `libapp.so`，所以为含多个架构的包做 SO 补丁时，即使用了 `--target-platform`，也需要每个架构的引擎发布及其适用于本机的 `gen_snapshot`。字节码补丁只需要它所补的那些架构的。任何一个架构失败，命令就失败。
 
 > **注意**：签名宿主在本机没有私钥时，`patch` 仍以 `0` 退出，只是 `"file":null`。脚本中要检查 `file`，或在 CI 中设置 `FLUTTER_PATCHER_KEYS`。
 
-**警告**：补丁照常生成，但运行时有以下限制，见[能更新什么](architecture-zh.md#能更新什么)：`PATCH_NATIVE_ASSET_READER`（原生代码读到的仍是原资源）、`PATCH_BACKGROUND_ENTRY`（后台入口运行原代码）、`PATCH_RESOURCE_SIZE`（补丁资源常驻内存）。
+**警告**：补丁照常生成，但运行时有以下限制，见[能更新什么](architecture-zh.md#能更新什么)：`PATCH_NATIVE_ASSET_READER`（原生代码读到的仍是原资源）、`PATCH_BACKGROUND_ENTRY`（后台入口运行原代码）、`PATCH_RESOURCE_SIZE`（补丁资源常驻内存）。另有两个与多架构宿主有关：`ARMEABI_V7A_BYTECODE`（为 `armeabi-v7a` 宿主做的字节码补丁，未在 32 位 ARM 设备上验证过）和 `PATCH_PACKAGE_INCOMPLETE`（包中还有一个架构没有基线，这次运行不会给运行该架构的设备生成补丁）。
 
 **错误**：以 `2` 退出，stderr 输出 JSON 错误；改动被拒绝时附带 `details`。
 
@@ -398,7 +401,7 @@ dart run flutter_patcher doctor --project . --baseline-store s3://my-bucket/base
 | `--project <dir>` | 项目的私钥来源；在 Mac 上还检查 `ios/Runner/Info.plist` 中的 `CFBundleVersion` 是否为 `$(FLUTTER_BUILD_NUMBER)` 或正整数 |
 | `--baseline-store <uri>` | 基线存储是否可访问。写入权限由 `build` 检查 |
 | `--version-code <n>`、`--flavor <name>` | 与 `--baseline-store` 一起使用：该版本的基线是否完整 |
-| `--apk <file>` | 该 APK 或 App Bundle（`.aab`）中的引擎是否与所选 Flutter 版本一致 |
+| `--apk <file>` | 该 APK 或 App Bundle（`.aab`）中每个架构的引擎是否与所选 Flutter 版本下该架构的引擎发布一致 |
 | `--json` | 不改变检查内容：输出一份 JSON 报告，而不是检查清单 |
 
 doctor 还会检查 `armeabi-v7a` 引擎，检查项为 `engine_armeabi_v7a`：该发布及其 `gen_snapshot` 可用时为 `passed`，所选 Flutter 版本没有该发布时为 `not_run`，检查失败时为 `warning`（只是 `android-arm` 宿主无法构建，doctor 本身不会失败）。

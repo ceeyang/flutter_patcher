@@ -17,6 +17,11 @@ This release builds, patches and publishes hosts for 32-bit ARM Android (`armeab
 - `publish --patch <dir>` publishes every ABI subdirectory. It checks all of them before it writes any and asks once; its `status` can be `mixed`.
 - `doctor` has a new check, `engine_armeabi_v7a`: `not_run` when the Flutter version lists no such release, and a `warning` when it fails.
 - The host keeps native code only for the ABIs you ask for; a package with another ABI still fails with `BUILD_APK_INVALID`.
+- SO is verified on `armeabi-v7a`; bytecode is not. Bytecode patches for `armeabi-v7a` hosts crashed after loading in emulator tests, so `build android` and `patch android` print `WARNING: ARMEABI_V7A_BYTECODE` for a bytecode host of `armeabi-v7a`; build such hosts with `--strategy so`.
+- A bytecode patch needs the engine release and `gen_snapshot` of the ABIs it patches only. An SO patch rebuilds the whole package, so it needs those of every ABI of the package.
+- `patch android` without `--target-platform` prints `WARNING: PATCH_PACKAGE_INCOMPLETE` when a host's package carries an ABI that has no baseline, and patches the hosts it found.
+- `doctor --apk` checks the engine of every ABI the APK or app bundle carries.
+- The artifact index lists the `armeabi-v7a` engine under `current_abis`, which flutter_patcher 1.1.3 and older ignore, so their `build` and `doctor` keep working. A release kind this version does not know is skipped.
 
 Docs: [build](doc/cli.md#build)
 
@@ -25,7 +30,7 @@ Docs: [build](doc/cli.md#build)
 **Changed** · plugin · 2026-12-08 · Unreleased
 
 - Before: `FlutterPatcher.deviceAbi` returned the device's preferred ABI, the first of `Build.SUPPORTED_ABIS`.
-- Now: it returns the ABI the app's process runs as (`arm64-v8a` or `armeabi-v7a`), which decides the host and the patch file the app needs.
+- Now: it returns the ABI the app's process runs as (`arm64-v8a` or `armeabi-v7a`), which decides the host and the patch file the app needs. So an x86_64 emulator running the arm64 app reports `arm64-v8a` (it reported `x86_64`).
 - A host with several ABIs records `package_abis` and `host_fingerprints` in its release record. flutter_patcher versions before this change cannot read the baseline of such a host, so patch it with this version or newer. Hosts built for `arm64-v8a` only are unchanged.
 
 Docs: [`deviceAbi`](doc/api-reference.md#deviceabi)

@@ -282,7 +282,7 @@ To see how the device judges a file, pass its first 146 bytes to `FlutterPatcher
 | `FLUTTER_VERSION_INVALID` | The Flutter version cannot be read | Run `flutter --version` to check the SDK |
 | `SDK_NOT_READY` | The selected Flutter SDK is not initialized, or its cache is incomplete | Run `flutter doctor` once, then retry |
 | `SDK_PREPARE_FAILED` | The Flutter SDK copy flutter_patcher builds with cannot be prepared | Check the network and disk space, then retry |
-| `ENGINE_ARTIFACT_MISSING` | No flutter_patcher engine exists for this Flutter version, or it cannot be downloaded; for `--target-platform android-arm`, no `armeabi-v7a` engine release is published for it, or the release has no `gen_snapshot` for this computer | Use Flutter 3.47.0 to 3.50.1; check the network; build without `android-arm`, or on a computer the release supports |
+| `ENGINE_ARTIFACT_MISSING` | No flutter_patcher engine exists for this Flutter version, or it cannot be downloaded; for `--target-platform android-arm`, no `armeabi-v7a` engine release is published for it, or the release has no `gen_snapshot` for this computer. An SO patch of a package of several ABIs needs every ABI's release and `gen_snapshot`, even with `--target-platform`; a bytecode patch only those of the ABIs it patches | Use Flutter 3.47.0 to 3.50.1; check the network; build without `android-arm`, or build and patch on a computer the release supports |
 | `ARTIFACT_INDEX_UNREACHABLE` | `build` or `patch` cannot download the artifact index, the list of current engines and tools | Check the network and run again. `--offline` uses the index cached on this machine, whose tools may be older than the current ones |
 | `ENGINE_ARTIFACT_MISMATCH`<br>`ARTIFACT_HASH_MISMATCH`<br>`ARTIFACT_INVALID`<br>`ENGINE_MANIFEST_INVALID`<br>`TOOLS_ARTIFACT_MISSING`<br>`TOOLS_VERSION_UNSUPPORTED`<br>`YAML_CACHE_INVALID`<br>`YAML_GENERATION_FAILED`<br>`EMBEDDING_POM_UNAVAILABLE` | A downloaded engine or tool file is incomplete or fails its checksum | Check the network and retry; a damaged cache entry is set aside and downloaded again |
 | `CACHE_INVALID` | A path the command uses (cache, project, store, keys, output or receipt) is or passes through a symbolic link | Use the real path |
@@ -363,6 +363,7 @@ The patch is made; part of it does not take effect everywhere.
 | `PATCH_NATIVE_ASSET_READER` | Native code reads an asset this patch changes | Native code still sees the app's original asset |
 | `PATCH_BACKGROUND_ENTRY` | An entry point runs in a separate Flutter engine, such as a background task | That entry point runs the app's original code and assets |
 | `PATCH_RESOURCE_SIZE` | The patch's assets exceed 16 MB in total | They stay in memory for the life of the process |
+| `PATCH_PACKAGE_INCOMPLETE` | `patch android` without `--target-platform` finds a host whose package also carries an ABI that has no baseline; it patches the hosts found | Devices running the missing ABI get no patch. Restore that ABI's baseline, or patch with `--target-platform` to make the choice explicit |
 
 ### `patch`: other errors
 
@@ -398,6 +399,7 @@ The patch is made; part of it does not take effect everywhere.
 | Code | When it appears | If you ignore it |
 |---|---|---|
 | `UNSIGNED`, `BASELINE_STORE_LOCAL` | `build`, with the setting missing | See the entries under [Common issues](#common-issues) |
+| `ARMEABI_V7A_BYTECODE` | `build android` of a bytecode host (`--strategy bytecode`, the default) for `armeabi-v7a`, or `patch android` of such a host | SO is verified on `armeabi-v7a`; bytecode is not. Bytecode patches for `armeabi-v7a` hosts crashed after loading in emulator tests, so build those hosts with `--strategy so` |
 
 ## flutter_patcher 1.0 only
 

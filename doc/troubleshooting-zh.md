@@ -282,7 +282,7 @@ WARNING: BASELINE_STORE_LOCAL: this host's baseline is kept only in …; every p
 | `FLUTTER_VERSION_INVALID` | 读不到 Flutter 版本 | 运行 `flutter --version` 检查 SDK |
 | `SDK_NOT_READY` | 所选的 Flutter SDK 未初始化，或缓存不完整 | 运行一次 `flutter doctor` 后重试 |
 | `SDK_PREPARE_FAILED` | flutter_patcher 用于构建的 Flutter SDK 副本无法准备 | 检查网络和磁盘空间后重试 |
-| `ENGINE_ARTIFACT_MISSING` | 这个 Flutter 版本没有对应的 flutter_patcher 引擎，或无法下载；用 `--target-platform android-arm` 时，该版本没有发布 `armeabi-v7a` 引擎，或该发布没有适用于本机的 `gen_snapshot` | 使用 Flutter 3.47.0 到 3.50.1；检查网络；去掉 `android-arm`，或换一台该发布支持的电脑构建 |
+| `ENGINE_ARTIFACT_MISSING` | 这个 Flutter 版本没有对应的 flutter_patcher 引擎，或无法下载；用 `--target-platform android-arm` 时，该版本没有发布 `armeabi-v7a` 引擎，或该发布没有适用于本机的 `gen_snapshot`。为含多个架构的包做 SO 补丁时，即使用了 `--target-platform`，也需要每个架构的发布和 `gen_snapshot`；字节码补丁只需要它所补的那些架构的 | 使用 Flutter 3.47.0 到 3.50.1；检查网络；去掉 `android-arm`，或换一台该发布支持的电脑构建和打补丁 |
 | `ARTIFACT_INDEX_UNREACHABLE` | `build` 或 `patch` 无法下载制品索引，即当前引擎和工具的列表 | 检查网络后重新运行。`--offline` 使用本机缓存的索引，其中的工具可能比当前的旧 |
 | `ENGINE_ARTIFACT_MISMATCH`<br>`ARTIFACT_HASH_MISMATCH`<br>`ARTIFACT_INVALID`<br>`ENGINE_MANIFEST_INVALID`<br>`TOOLS_ARTIFACT_MISSING`<br>`TOOLS_VERSION_UNSUPPORTED`<br>`YAML_CACHE_INVALID`<br>`YAML_GENERATION_FAILED`<br>`EMBEDDING_POM_UNAVAILABLE` | 下载的引擎或工具文件不完整，或校验和不符 | 检查网络后重试；损坏的缓存条目会被隔离并重新下载 |
 | `CACHE_INVALID` | 命令使用的某个路径（缓存、项目、存储、密钥、输出或 receipt）是符号链接，或经过符号链接 | 使用真实路径 |
@@ -363,6 +363,7 @@ WARNING: BASELINE_STORE_LOCAL: this host's baseline is kept only in …; every p
 | `PATCH_NATIVE_ASSET_READER` | 原生代码读取了这个补丁改动的资源 | 原生代码读到的仍是安装包中的原始资源 |
 | `PATCH_BACKGROUND_ENTRY` | 某个入口运行在独立的 Flutter 引擎中，例如后台任务 | 该入口运行安装包中的原始代码和资源 |
 | `PATCH_RESOURCE_SIZE` | 补丁中的资源合计超过 16 MB | 它们在进程存活期间一直占用内存 |
+| `PATCH_PACKAGE_INCOMPLETE` | 不带 `--target-platform` 的 `patch android` 找到的宿主所在的包中，还有一个架构没有基线；命令为找到的宿主生成补丁 | 运行缺失架构的设备拿不到补丁。恢复该架构的基线，或用 `--target-platform` 明确要补的架构 |
 
 ### `patch`：其他错误
 
@@ -398,6 +399,7 @@ WARNING: BASELINE_STORE_LOCAL: this host's baseline is kept only in …; every p
 | 警告 | 出现条件 | 忽略会怎样 |
 |---|---|---|
 | `UNSIGNED`、`BASELINE_STORE_LOCAL` | `build` 时缺少对应的配置 | 见[常见问题](#常见问题)中的条目 |
+| `ARMEABI_V7A_BYTECODE` | `build android` 为 `armeabi-v7a` 构建字节码宿主（`--strategy bytecode`，即默认值），或 `patch android` 为这样的宿主打补丁 | SO 在 `armeabi-v7a` 上验证过，字节码没有。`armeabi-v7a` 宿主的字节码补丁在模拟器测试中加载后崩溃，所以这类宿主请用 `--strategy so` 构建 |
 
 ## 仅 flutter_patcher 1.0
 
