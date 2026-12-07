@@ -50,6 +50,29 @@ void main() {
     expect(policy.fields['abi'], 'armeabi-v7a');
     expect(platformOfAbi['armeabi-v7a'], 'android');
   });
+  test('each ABI of a package is a host of its own policy', () async {
+    final arm64 = HostPolicy(fields);
+    final v7a = arm64.withAbi('armeabi-v7a');
+    expect(v7a.fields, {...fields, 'abi': 'armeabi-v7a'});
+    expect(v7a.digest, isNot(arm64.digest));
+    expect(v7a.withAbi('arm64-v8a').canonical, arm64.canonical);
+    expect(() => arm64.withAbi('x86_64'), throwsFormatException);
+    final project = await Directory.systemTemp.createTemp('policy-of-');
+    addTearDown(() => project.delete(recursive: true));
+    final config = await ProjectConfig.load(project.path);
+    Future<HostPolicy> of({String? abi}) => HostPolicy.of(
+      project.path,
+      config,
+      platform: 'android',
+      applicationId: 'com.example.app',
+      versionCode: '7',
+      abi: abi,
+    );
+    expect((await of()).fields['abi'], 'arm64-v8a');
+    expect((await of(abi: 'armeabi-v7a')).fields['abi'], 'armeabi-v7a');
+    await expectLater(of(abi: 'x86_64'), fails('BUILD_CONFIG_INVALID'));
+  });
+
   test('`-` is a host that takes unsigned patch files', () {
     final policy = HostPolicy({...fields, 'fptc_key': '-'});
     expect(policy.signed, isFalse);

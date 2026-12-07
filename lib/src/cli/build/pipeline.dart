@@ -64,11 +64,80 @@ Failure? dynamicIconFailure(
   );
 }
 
+/// The `flutter build` options a bytecode host compiles with: its dynamic
+/// interface, the front end's dump of it ([hostDump]) and, given [trace],
+/// gen_snapshot's precompiler trace. A package of several ABIs has
+/// flutter_tools write one trace per ABI instead (`code-size-directory`).
+List<String> hostCompileOptions(
+  String iface,
+  String hostDump, {
+  String? trace,
+}) => [
+  '--extra-front-end-options=--dynamic-interface=$iface,'
+      '--dump-detailed-dynamic-interface=$hostDump',
+  // Kept whole, the pinned packages' calls are no longer known to have
+  // one target; gen_snapshot compiles each as a check for that target
+  // and a direct call.
+  '--extra-gen-snapshot-options='
+      '${trace == null ? '' : '--trace-precompiler-to=$trace,'}'
+      '--guard_single_target_calls,--lazy_dyn_module_tearoffs',
+];
+
+/// The receipt keys of each host of a package of several (by ABI, with
+/// their [fingerprints]): the package's ABIs in canonical order and each
+/// host's fingerprint. A host alone has none, as hosts always had.
+Map<String, Object?> packageReceipt(Map<AndroidAbi, String> fingerprints) {
+  if (fingerprints.length < 2) return const {};
+  final abis = [
+    for (final abi in AndroidAbi.all)
+      if (fingerprints.containsKey(abi)) abi,
+  ];
+  return {
+    'package_abis': [for (final abi in abis) abi.name],
+    'host_fingerprints': {
+      for (final abi in abis) abi.name: fingerprints[abi],
+    },
+  };
+}
+
+/// The report of a build of [hosts], each host's by ABI in canonical
+/// order: a host alone has its own, as always; a package of several has
+/// what they share, their fingerprints and each one's report.
+Map<String, dynamic> packageReport(Map<String, Map<String, dynamic>> hosts) {
+  if (hosts.length == 1) return hosts.values.single;
+  final first = hosts.values.first;
+  return {
+    'status': first['status'],
+    if (first.containsKey('strategy')) 'strategy': first['strategy'],
+    'abis': hosts.keys.toList(),
+    for (final key in ['application_id', 'version_code', 'apk_sha256'])
+      key: first[key],
+    'host_fingerprints': {
+      for (final host in hosts.entries) host.key: host.value['fingerprint'],
+    },
+    'hosts': hosts,
+    'device_verified': false,
+  };
+}
+
 class BuildRequest {
   final String project, output, publicKey;
   final String target;
   final String? flavor, versionCode, exportMethod;
+
+  /// The policy of the first host: of [abis]' first, or the iOS host.
   final HostPolicy hostPolicy;
+
+  /// The Android ABIs the package carries, in canonical order, each its own
+  /// host ([policies]); by default the host policy's. None for iOS.
+  final List<AndroidAbi> abis;
+
+  /// Each Android host's policy: [hostPolicy] for the first ABI, the same
+  /// with its own ABI for each other.
+  Map<AndroidAbi, HostPolicy> get policies => {
+    for (final abi in abis)
+      abi: abi == abis.first ? hostPolicy : hostPolicy.withAbi(abi.name),
+  };
 
   /// Where the host downloads patches; recorded in its host trust.
   final String? url;
@@ -104,7 +173,12 @@ class BuildRequest {
     this.treeShakeIcons = true,
     this.obfuscate = false,
     this.package = AndroidPackage.apk,
-  });
+    List<AndroidAbi>? abis,
+  }) : abis =
+           abis ??
+           (platformOfAbi[hostPolicy.fields['abi']] == 'android'
+               ? [AndroidAbi.of(hostPolicy.fields['abi']!)]
+               : const []);
   Future<void> validate() async {
     require(
       target.startsWith('lib/') &&
@@ -138,6 +212,26 @@ class BuildRequest {
       'BUILD_CONFIG_INVALID',
       'Host policy differs from build inputs.',
     );
+    final canonical = [
+      for (final abi in AndroidAbi.all)
+        if (abis.contains(abi)) abi,
+    ];
+    require(
+      platform == 'android'
+          ? abis.isNotEmpty &&
+                abis.first.name == hostPolicy.fields['abi'] &&
+                canonical.length == abis.length &&
+                [
+                  for (var i = 0; i < abis.length; i++) canonical[i] == abis[i],
+                ].every((same) => same)
+          : abis.isEmpty,
+      'BUILD_CONFIG_INVALID',
+      platform == 'android'
+          ? 'The ABIs of an Android build are distinct, in the order '
+                '${AndroidAbi.all.map((abi) => abi.name).join(', ')}, the '
+                'first that of its host policy.'
+          : 'An iOS build has no Android ABIs.',
+    );
     await rejectLinks(output);
     require(
       !await FileSystemEntity.isDirectory(output) &&
@@ -152,6 +246,9 @@ class BuildPipeline {
   final Commands commands;
   final SdkIdentity sdk;
   final String managed, tool, cache, aapt;
+
+  /// The engine of the first host (iOS, or a request's first ABI); every
+  /// engine of one build has its capabilities ([checkEnginesCompatible]).
   final Map<String, dynamic> engine;
   final BaselineRepository baselines;
   final EnvironmentBuilder environment;
@@ -160,9 +257,10 @@ class BuildPipeline {
   /// them, so every patch of it uses the same ones.
   final Map<String, ArtifactRelease> releases;
 
-  /// The engine release's jar, for the engine symbols an app bundle carries
-  /// ([writeEngineSymbols]).
-  final String? engineJar;
+  /// Each Android ABI's engine release manifest, and its jar, for the
+  /// engine symbols an app bundle carries ([writeEngineSymbols]).
+  final Map<AndroidAbi, Map<String, dynamic>> engines;
+  final Map<AndroidAbi, String> engineJars;
   BuildPipeline(
     this.commands,
     this.sdk,
@@ -173,16 +271,36 @@ class BuildPipeline {
     this.engine,
     this.baselines,
     this.releases, {
-    this.engineJar,
+    this.engines = const {},
+    this.engineJars = const {},
   }) : environment = EnvironmentBuilder(cache, commands);
 
-  /// Release receipt fields naming what the host was built with.
-  Map<String, Object?> get _built => {
+  /// Release receipt fields naming what [request]'s hosts were built with.
+  /// The engine of an ABI the package does not carry is no part of them;
+  /// arm64's is listed whatever the package, as it always was.
+  Map<String, Object?> _built(BuildRequest request) => {
     'artifacts': {
-      for (final release in releases.values) release.kind: release.toJson(),
+      for (final release in releases.values)
+        if (AndroidAbi.ofEngineKind(release.kind) case final abi
+            when abi == null ||
+                abi == AndroidAbi.arm64 ||
+                request.abis.contains(abi))
+          release.kind: release.toJson(),
     },
     // What a patch may rely on at boot.
     'engine_capabilities': engine['capabilities'],
+  };
+
+  /// The engine release of each of [request]'s ABIs.
+  Map<AndroidAbi, Map<String, dynamic>> _enginesOf(BuildRequest request) => {
+    for (final abi in request.abis)
+      abi:
+          engines[abi] ??
+          (throw Failure(
+            'ENGINE_ARTIFACT_MISSING',
+            'Flutter ${sdk.version} has no published ${abi.engineKind} '
+                'release.',
+          )),
   };
 
   /// What [request]'s host, built in the copy [project], compiles with.
@@ -437,30 +555,63 @@ class BuildPipeline {
         '--compiler-interface',
         p.join(baseline, 'compiler_interface.json'),
       ]);
-      final identity = fingerprint(
-        await hashFile(p.join(baseline, 'app.dill')),
-        sdk.engine,
-        await hashFile(iface),
-        sdk.version,
-        hostPolicyHash: request.hostPolicy.digest,
+      final dillHash = await hashFile(p.join(baseline, 'app.dill')),
+          ifaceHash = await hashFile(iface);
+      final ios = request.platform == 'ios';
+      // Each host the package carries, by ABI. A host alone keeps the
+      // baseline directory, as always; several each have a copy of it.
+      final engines = _enginesOf(request), policies = request.policies;
+      _Host hostOf(AndroidAbi? abi, HostPolicy policy) => _Host(
+        policy,
+        fingerprint(
+          dillHash,
+          sdk.engine,
+          ifaceHash,
+          sdk.version,
+          hostPolicyHash: policy.digest,
+        ),
+        abi != null && request.abis.length > 1
+            ? p.join(work, 'baseline-${abi.name}')
+            : baseline,
+        abi == null ? engine : engines[abi]!,
+        android: abi,
       );
+      final hosts = ios
+          ? [hostOf(null, request.hostPolicy)]
+          : [for (final abi in request.abis) hostOf(abi, policies[abi]!)];
+      for (final host in hosts) {
+        await Directory(host.dir).create(recursive: true);
+      }
       // Capture user/plugin sources before injecting generated native policy.
       // The latter has its own fingerprint/APK binding, not a source-file input
       // that the unchanged application must reproduce when preparing a patch.
       final sourceInputs = await packageInputs(packages, application: package);
-      final hostTrust = await writeHostTrust(
-        project,
-        baseline,
-        request.hostPolicy,
-        identity,
-        url: request.url,
-      );
+      final hostTrust = ios
+          ? {
+              hosts.single.abi: await writeIosHostTrust(
+                project,
+                baseline,
+                request.hostPolicy,
+                hosts.single.identity,
+                url: request.url,
+              ),
+            }
+          : {
+              for (final trust in (await writeHostTrust(
+                project,
+                {for (final host in hosts) host.android!: host.dir},
+                policies,
+                {for (final host in hosts) host.android!: host.identity},
+                url: request.url,
+              )).entries)
+                trust.key.name: trust.value,
+            };
       final target = await writeBootstrapEntry(
         workspace.resolution,
         bootstrapSource(
           package,
           request.target.substring(4),
-          identity,
+          {for (final host in hosts) host.abi: host.identity},
           request.publicKey,
         ),
       );
@@ -474,18 +625,20 @@ class BuildPipeline {
           ...arguments,
         ], cwd: project),
       );
-      final ios = request.platform == 'ios';
       phase = ios ? 'ipa' : request.package.command;
-      final trace = p.join(work, 'precompiler-trace.json'),
-          hostDump = p.join(work, 'host_compiler_interface.json');
-      // Kept whole, the pinned packages' calls are no longer known to have
-      // one target; gen_snapshot compiles each as a check for that target
-      // and a direct call.
-      final extra = [
-        '--extra-front-end-options=--dynamic-interface=$iface,--dump-detailed-dynamic-interface=$hostDump',
-        '--extra-gen-snapshot-options=--trace-precompiler-to=$trace,'
-            '--guard_single_target_calls,--lazy_dyn_module_tearoffs',
-      ];
+      final hostDump = p.join(work, 'host_compiler_interface.json');
+      // One gen_snapshot run is traced here; flutter_tools traces each of
+      // several into its code-size directory, as trace.<abi>.json.
+      final codeSize = hosts.length > 1 ? p.join(work, 'code-size') : null;
+      if (codeSize != null) await Directory(codeSize).create();
+      String traceOf(_Host host) => codeSize == null
+          ? p.join(work, 'precompiler-trace.json')
+          : p.join(codeSize, 'trace.${host.abi}.json');
+      final extra = hostCompileOptions(
+        iface,
+        hostDump,
+        trace: codeSize == null ? traceOf(hosts.single) : null,
+      );
       final apk = ios
           ? await assembleIpa(
               run,
@@ -496,94 +649,129 @@ class BuildPipeline {
               extra,
               inputs,
             )
-          : await assembleAndroid(run, project, request, target, extra, inputs);
-      phase = ios ? 'verify-ipa' : 'verify-${request.package.command}';
-      final apkInfo = ios
-          ? _bind(
-              await verifyBuildIpa(
-                commands,
-                apk,
-                project,
-                baseline,
-                managed,
-                expectedHostTrust: hostTrust,
-              ),
+          : await assembleAndroid(
+              run,
+              project,
               request,
-            )
-          : await verifyPackage(apk, baseline, request, hostTrust);
-      await call([
-        'inspect-build',
-        if (virtual != null) ...virtual.compilerArgs,
-        '--dill',
-        p.join(baseline, 'app.dill'),
-        '--packages',
-        packages,
-        '--out',
-        baseline,
-        '--trace',
-        trace,
-        '--compiler-interface',
-        hostDump,
-      ]);
-      final kernel = await readObject(p.join(baseline, 'kernel_receipt.json'));
-      // Preserve the actual host compiler's authoritative expanded interface.
-      await File(hostDump).copy(p.join(baseline, 'compiler_interface.json'));
-      // Patches read only package names from it; the virtual copy keeps
-      // per-run work paths out of the archived baseline.
-      await File(virtual?.path ?? packages)
-          .copy(p.join(baseline, 'package_config.json'));
-      final receipt = <String, dynamic>{
-        ...apkInfo,
-        ...kernel,
-        'schema': 1,
-        'host_policy_sha256': request.hostPolicy.digest,
-        'runtime_bootstrap': true,
-        'module_identity': 1,
-        'interface_sha256': await hashFile(iface),
-        'fingerprint': identity,
-        'public_key': request.publicKey,
-        'package_inputs': sourceInputs,
-        'pinned_packages': pins.pinned,
-        'off_platform_packages': pins.offPlatform.toList()..sort(),
-        'build_inputs': inputs.toJson(),
-        ..._built,
-        'build_host': {'os': sdk.host.os, 'arch': sdk.host.arch},
-        'crlf_dart_sources': crlf,
-      };
-      await writeObject(p.join(baseline, 'build_receipt.json'), receipt);
+              target,
+              extra,
+              inputs,
+              codeSizeDirectory: codeSize,
+            );
+      phase = ios ? 'verify-ipa' : 'verify-${request.package.command}';
+      final Map<String, Map<String, dynamic>> apkInfo = ios
+          ? {
+              hosts.single.abi: _bind(
+                await verifyBuildIpa(
+                  commands,
+                  apk,
+                  project,
+                  baseline,
+                  managed,
+                  expectedHostTrust: hostTrust[hosts.single.abi]!,
+                ),
+                request,
+              ),
+            }
+          : {
+              for (final info in (await verifyPackage(
+                apk,
+                {for (final host in hosts) host.android!: host.dir},
+                request,
+                {
+                  for (final host in hosts)
+                    host.android!: hostTrust[host.abi]!,
+                },
+              )).entries)
+                info.key.name: info.value,
+            };
+      final packageKeys = packageReceipt({
+        for (final host in hosts) ?host.android: host.identity,
+      });
+      final receipts = <String, Map<String, dynamic>>{};
+      for (final host in hosts) {
+        final dir = host.dir;
+        if (dir != baseline) await _copyFiles(baseline, dir);
+        await call([
+          'inspect-build',
+          if (virtual != null) ...virtual.compilerArgs,
+          '--dill',
+          p.join(dir, 'app.dill'),
+          '--packages',
+          packages,
+          '--out',
+          dir,
+          '--trace',
+          traceOf(host),
+          '--compiler-interface',
+          hostDump,
+        ]);
+        final kernel = await readObject(p.join(dir, 'kernel_receipt.json'));
+        // Preserve the actual host compiler's authoritative expanded interface.
+        await File(hostDump).copy(p.join(dir, 'compiler_interface.json'));
+        // Patches read only package names from it; the virtual copy keeps
+        // per-run work paths out of the archived baseline.
+        await File(virtual?.path ?? packages)
+            .copy(p.join(dir, 'package_config.json'));
+        final receipt = receipts[host.abi] = <String, dynamic>{
+          ...apkInfo[host.abi]!,
+          ...kernel,
+          'schema': 1,
+          'host_policy_sha256': host.policy.digest,
+          'runtime_bootstrap': true,
+          'module_identity': 1,
+          'interface_sha256': await hashFile(iface),
+          'fingerprint': host.identity,
+          'public_key': request.publicKey,
+          'package_inputs': sourceInputs,
+          'pinned_packages': pins.pinned,
+          'off_platform_packages': pins.offPlatform.toList()..sort(),
+          'build_inputs': inputs.toJson(),
+          ..._built(request),
+          'build_host': {'os': sdk.host.os, 'arch': sdk.host.arch},
+          'crlf_dart_sources': crlf,
+          ...packageKeys,
+        };
+        await writeObject(p.join(dir, 'build_receipt.json'), receipt);
+      }
       await workspace.verifyOriginals();
-      final metadata = <String, dynamic>{
-        'schema': 3,
-        'host_policy_sha256': request.hostPolicy.digest,
-        'flutter_version': sdk.version,
-        'engine_commit': sdk.engine,
-        'build_id': engine['build_id'],
-        'runtime_bootstrap': true,
-        'platform': {
-          'path': 'bin/cache/artifacts/engine/common/flutter_patched_sdk_product/platform_strong.dill',
-          'sha256': await hashFile(platform),
-        },
-      };
+      final platformSha256 = await hashFile(platform);
       phase = 'archive';
-      final archived = await baselines.save(
-        baseline,
-        metadata,
-        flavor: request.flavor ?? 'default',
-        versionCode: apkInfo['version_code'] as String,
-        abi: request.hostPolicy.fields['abi']!,
-      );
-      require(
-        archived['fingerprint'] == identity,
-        'BASELINE_FINGERPRINT_MISMATCH',
-        'Archived fingerprint changed.',
-      );
+      final reports = <String, Map<String, dynamic>>{};
+      for (final host in hosts) {
+        final metadata = <String, dynamic>{
+          'schema': 3,
+          'host_policy_sha256': host.policy.digest,
+          'flutter_version': sdk.version,
+          'engine_commit': sdk.engine,
+          'build_id': host.engine['build_id'],
+          'runtime_bootstrap': true,
+          'platform': {
+            'path': 'bin/cache/artifacts/engine/common/flutter_patched_sdk_product/platform_strong.dill',
+            'sha256': platformSha256,
+          },
+        };
+        final archived = await baselines.save(
+          host.dir,
+          metadata,
+          flavor: request.flavor ?? 'default',
+          versionCode: apkInfo[host.abi]!['version_code'] as String,
+          abi: host.abi,
+        );
+        require(
+          archived['fingerprint'] == host.identity,
+          'BASELINE_FINGERPRINT_MISMATCH',
+          'Archived fingerprint changed.',
+        );
+        reports[host.abi] = {
+          'status': 'build_archived',
+          ...receipts[host.abi]!,
+          'baseline': archived,
+          'device_verified': false,
+        };
+      }
       phase = 'publish-output';
-      final report = <String, dynamic>{
-        'status': 'build_archived',
-        ...receipt,
-        'baseline': archived,
-        'device_verified': false,
-      };
+      final report = packageReport(reports);
       await _writeOutput(
         request,
         apk,
@@ -643,14 +831,30 @@ class BuildPipeline {
         'BUILD_BOOTSTRAP_UNAVAILABLE',
         'The application must depend on flutter_patcher to build an SO release.',
       );
-      final release = p.join(work, 'release');
-      await Directory(release).create();
-      final identity = soFingerprint(
-        sdk.version,
-        sdk.engine,
-        engine['build_id'] as String,
-        policy.digest,
-      );
+      // Each host the package carries, by ABI, with its own engine build:
+      // a host alone keeps the release directory, as always.
+      final engines = _enginesOf(request), policies = request.policies;
+      final hosts = [
+        for (final abi in request.abis)
+          _Host(
+            policies[abi]!,
+            soFingerprint(
+              sdk.version,
+              sdk.engine,
+              engines[abi]!['build_id'] as String,
+              policies[abi]!.digest,
+            ),
+            p.join(
+              work,
+              request.abis.length > 1 ? 'release-${abi.name}' : 'release',
+            ),
+            engines[abi]!,
+            android: abi,
+          ),
+      ];
+      for (final host in hosts) {
+        await Directory(host.dir).create();
+      }
       // As for a bytecode host: package inputs include the runtime package,
       // read before the generated entry is written into it.
       await installRuntimePackage(
@@ -661,9 +865,9 @@ class BuildPipeline {
       final sourceInputs = await packageInputs(packages, application: package);
       final hostTrust = await writeHostTrust(
         project,
-        release,
-        policy,
-        identity,
+        {for (final host in hosts) host.android!: host.dir},
+        policies,
+        {for (final host in hosts) host.android!: host.identity},
         url: request.url,
       );
       final target = await writeBootstrapEntry(
@@ -671,7 +875,7 @@ class BuildPipeline {
         bootstrapSource(
           package,
           request.target.substring(4),
-          identity,
+          {for (final host in hosts) host.abi: host.identity},
           request.publicKey,
           modules: false,
         ),
@@ -686,45 +890,62 @@ class BuildPipeline {
         inputs,
       );
       phase = 'verify-${request.package.command}';
-      final apkInfo = await verifyPackage(apk, release, request, hostTrust);
+      final apkInfo = await verifyPackage(
+        apk,
+        {for (final host in hosts) host.android!: host.dir},
+        request,
+        hostTrust,
+      );
       final virtual = await VirtualPackages.write(packages, [
         p.absolute(work),
         p.absolute(cache),
       ]);
-      await File(virtual.path).copy(p.join(release, 'package_config.json'));
-      final receipt = <String, dynamic>{
-        ...apkInfo,
-        'public_key': request.publicKey,
-        'package_inputs': sourceInputs,
-        'build_inputs': inputs.toJson(),
-        ..._built,
-        'build_host': {'os': sdk.host.os, 'arch': sdk.host.arch},
-        'crlf_dart_sources': crlf,
-      };
+      final packageKeys = packageReceipt({
+        for (final host in hosts) host.android!: host.identity,
+      });
+      final receipts = <AndroidAbi, Map<String, dynamic>>{};
+      for (final host in hosts) {
+        await File(virtual.path).copy(p.join(host.dir, 'package_config.json'));
+        receipts[host.android!] = <String, dynamic>{
+          ...apkInfo[host.android!]!,
+          'public_key': request.publicKey,
+          'package_inputs': sourceInputs,
+          'build_inputs': inputs.toJson(),
+          ..._built(request),
+          'build_host': {'os': sdk.host.os, 'arch': sdk.host.arch},
+          'crlf_dart_sources': crlf,
+          ...packageKeys,
+        };
+      }
       await workspace.verifyOriginals();
       phase = 'archive';
-      final archived = await baselines.saveSo(
-        release,
-        receipt,
-        policy,
-        flutterVersion: sdk.version,
-        engineCommit: sdk.engine,
-        buildId: engine['build_id'] as String,
-      );
-      require(
-        archived['fingerprint'] == identity,
-        'BASELINE_FINGERPRINT_MISMATCH',
-        'Archived fingerprint changed.',
-      );
+      final reports = <String, Map<String, dynamic>>{};
+      for (final host in hosts) {
+        final receipt = receipts[host.android!]!;
+        final archived = await baselines.saveSo(
+          host.dir,
+          receipt,
+          host.policy,
+          flutterVersion: sdk.version,
+          engineCommit: sdk.engine,
+          buildId: host.engine['build_id'] as String,
+        );
+        require(
+          archived['fingerprint'] == host.identity,
+          'BASELINE_FINGERPRINT_MISMATCH',
+          'Archived fingerprint changed.',
+        );
+        reports[host.abi] = {
+          'status': 'build_archived',
+          'strategy': 'so',
+          ...receipt,
+          'fingerprint': host.identity,
+          'baseline': archived,
+          'device_verified': false,
+        };
+      }
       phase = 'publish-output';
-      final report = <String, dynamic>{
-        'status': 'build_archived',
-        'strategy': 'so',
-        ...receipt,
-        'fingerprint': identity,
-        'baseline': archived,
-        'device_verified': false,
-      };
+      final report = packageReport(reports);
       await _writeOutput(
         request,
         apk,
@@ -773,71 +994,112 @@ class BuildPipeline {
     };
   }
 
-  /// Writes host_policy.json into [policyDir] and the packaged host trust
-  /// into the build copy [project] (an APK asset, or an iOS Info.plist key);
-  /// returns the trust text. [url], where the host downloads patches, sits
-  /// beside the policy: it is not part of the policy or its fingerprint.
-  Future<String> writeHostTrust(
+  /// Writes each Android host's host_policy.json into its directory of
+  /// [policyDirs] and its packaged host trust into the build copy
+  /// [project], an APK asset named by its ABI ([AndroidAbi.hostTrustAsset]);
+  /// returns each trust text. [url], where the hosts download patches, sits
+  /// beside each policy: it is not part of the policy or its fingerprint.
+  Future<Map<AndroidAbi, String>> writeHostTrust(
+    String project,
+    Map<AndroidAbi, String> policyDirs,
+    Map<AndroidAbi, HostPolicy> policies,
+    Map<AndroidAbi, String> fingerprints, {
+    String? url,
+  }) async {
+    final assets = p.join(project, 'android/app/src/main');
+    // Every ABI's name: a project's own asset would reach that ABI's
+    // devices, whether or not this build packages a host for it.
+    for (final abi in AndroidAbi.all) {
+      require(
+        !await File(p.join(assets, abi.hostTrustAsset)).exists(),
+        'BUILD_CONFIG_INVALID',
+        'Host trust asset is reserved for generated build inputs.',
+      );
+    }
+    final trusts = <AndroidAbi, String>{};
+    for (final abi in AndroidAbi.all) {
+      final policy = policies[abi];
+      if (policy == null) continue;
+      require(
+        policy.fields['abi'] == abi.name,
+        'BUILD_CONFIG_INVALID',
+        'The ${abi.name} host has the policy of ${policy.fields['abi']}.',
+      );
+      final trust = await _writePolicy(
+        policyDirs[abi]!,
+        policy,
+        fingerprints[abi]!,
+        url,
+      );
+      final asset = File(p.join(assets, abi.hostTrustAsset));
+      await asset.parent.create(recursive: true);
+      await asset.writeAsString(trust);
+      trusts[abi] = trust;
+    }
+    return trusts;
+  }
+
+  /// As [writeHostTrust], for the one host of an iOS app: its trust is a
+  /// key of the build copy's Info.plist.
+  Future<String> writeIosHostTrust(
     String project,
     String policyDir,
     HostPolicy policy,
     String identity, {
     String? url,
   }) async {
-    await File(p.join(policyDir, 'host_policy.json'))
-        .writeAsString(policy.canonical);
-    final trust = jsonEncode({
+    final trust = await _writePolicy(policyDir, policy, identity, url);
+    await embedIosHostTrust(commands, project, trust);
+    return trust;
+  }
+
+  /// Writes host_policy.json into [dir]; returns the host trust text.
+  Future<String> _writePolicy(
+    String dir,
+    HostPolicy policy,
+    String identity,
+    String? url,
+  ) async {
+    await File(p.join(dir, 'host_policy.json')).writeAsString(policy.canonical);
+    return jsonEncode({
       'policy': policy.canonical,
       'fingerprint': identity,
       'policy_sha256': policy.digest,
       'url': ?url,
     });
-    if (platformOfAbi[policy.fields['abi']] == 'ios') {
-      await embedIosHostTrust(commands, project, trust);
-      return trust;
-    }
-    final asset = File(
-      p.join(
-        project,
-        'android/app/src/main/assets/flutter_patcher/host-trust.json',
-      ),
-    );
-    require(
-      !await asset.exists(),
-      'BUILD_CONFIG_INVALID',
-      'Host trust asset is reserved for generated build inputs.',
-    );
-    await asset.parent.create(recursive: true);
-    await asset.writeAsString(trust);
-    return trust;
   }
 
-  /// `flutter build apk` or `flutter build appbundle`, as [request] is
-  /// packaged, with the managed engine mirror; returns the package path.
+  /// `flutter build apk` or `flutter build appbundle` of [request]'s ABIs,
+  /// as it is packaged, with the managed engine mirror of their engines;
+  /// returns the package path. With [codeSizeDirectory], flutter_tools
+  /// writes each ABI's precompiler trace there (`trace.<abi>.json`).
   Future<String> assembleAndroid(
     StepRunner run,
     String project,
     BuildRequest request,
     String target,
     List<String> extra,
-    BuildInputs inputs,
-  ) async {
+    BuildInputs inputs, {
+    String? codeSizeDirectory,
+  }) async {
     final gradle = p.join(cache, 'gradle');
     await Directory(gradle).create(recursive: true);
     await retireFlutterGradleCache(gradle);
     await installInitScript(gradle);
-    const abis = [AndroidAbi.arm64];
+    final abis = request.abis, engines = _enginesOf(request);
     final symbols = request.package == AndroidPackage.appbundle
         ? await writeEngineSymbols({
-            AndroidAbi.arm64: engineJar!,
+            for (final abi in abis)
+              abi:
+                  engineJars[abi] ??
+                  (throw Failure(
+                    'ENGINE_ARTIFACT_MISSING',
+                    'No ${abi.name} engine jar for the app bundle\'s engine '
+                        'symbols.',
+                  )),
           }, p.join(gradle, 'flutter_patcher'))
         : null;
-    final mirror = p.join(
-      cache,
-      'mirrors',
-      sdk.version,
-      mirrorId({AndroidAbi.arm64: engine}),
-    );
+    final mirror = p.join(cache, 'mirrors', sdk.version, mirrorId(engines));
     await run(
       sdk.host.flutterLauncher(managed),
       [
@@ -852,7 +1114,7 @@ class BuildPipeline {
         // ran (and a bytecode host's addRuntimeDependency), so this check
         // resolves nothing.
         '--target-platform',
-        'android-arm64',
+        abis.map((abi) => abi.targetPlatform).join(','),
         // Deferred components would split libapp.so; a host has one, as an
         // APK does.
         if (request.package == AndroidPackage.appbundle)
@@ -874,30 +1136,40 @@ class BuildPipeline {
         'GRADLE_USER_HOME': gradle,
         'FLUTTER_PATCHER_ABIS': abis.map((abi) => abi.name).join(','),
         'FLUTTER_PATCHER_ENGINE_SYMBOLS': ?symbols,
+        'FLUTTER_PATCHER_CODE_SIZE_DIR': ?codeSizeDirectory,
       },
     );
     return request.package.output(project, request.flavor);
   }
 
-  /// Verifies the package, extracts libapp.so into [dir] and binds it to
-  /// the request.
-  Future<Map<String, dynamic>> verifyPackage(
+  /// Verifies the package, extracts each ABI's libapp.so into its directory
+  /// of [dirs] and binds each receipt to the request. [hostTrust] has each
+  /// ABI's packaged host trust; null, the package has none.
+  Future<Map<AndroidAbi, Map<String, dynamic>>> verifyPackage(
     String apk,
-    String dir,
+    Map<AndroidAbi, String> dirs,
     BuildRequest request,
-    String? hostTrust,
+    Map<AndroidAbi, String>? hostTrust,
   ) async {
-    return _bind(
-      await verifyBuildPackage(
-        apk,
-        dir,
-        aapt,
-        commands,
-        engine,
-        expectedHostTrust: hostTrust,
-      ),
-      request,
+    final receipts = await verifyBuildPackage(
+      apk,
+      dirs,
+      aapt,
+      commands,
+      _enginesOf(request),
+      expectedHostTrust: hostTrust,
     );
+    return {
+      for (final receipt in receipts.entries)
+        receipt.key: _bind(receipt.value, request),
+    };
+  }
+
+  /// Copies the files of the directory [from] into [to].
+  static Future<void> _copyFiles(String from, String to) async {
+    await for (final entry in Directory(from).list(followLinks: false)) {
+      if (entry is File) await entry.copy(p.join(to, p.basename(entry.path)));
+    }
   }
 
   /// The built package must be exactly what the immutable host policy names.
@@ -961,3 +1233,18 @@ typedef StepRunner = Future<String> Function(
   String? cwd,
   Map<String, String>? env,
 });
+
+/// One host of a build's package: its policy, fingerprint, the directory
+/// its baseline or release is put together in, and its engine release.
+class _Host {
+  final HostPolicy policy;
+  final String identity, dir;
+  final Map<String, dynamic> engine;
+
+  /// Its Android ABI; null for the iOS host.
+  final AndroidAbi? android;
+  _Host(this.policy, this.identity, this.dir, this.engine, {this.android});
+
+  /// Its release ABI (`arm64-v8a`, `armeabi-v7a`, `ios-arm64`).
+  String get abi => policy.fields['abi']!;
+}

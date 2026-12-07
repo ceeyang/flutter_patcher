@@ -110,6 +110,10 @@ class HostPolicy {
   bool get signed => fields['fptc_key'] != '-';
   String get patchKey => fields['fptc_key']!;
 
+  /// The policy of the host for [abi] that the same build packages beside
+  /// this one: every field the same but the ABI.
+  HostPolicy withAbi(String abi) => HostPolicy({...fields, 'abi': abi});
+
   /// A policy file a developer wrote: any JSON layout, all values strings.
   /// A flutter_patcher 1.0 policy (schema 1) keeps its patch key; its root
   /// and publisher keys are not used any more.
@@ -144,7 +148,8 @@ class HostPolicy {
 
   /// The policy of a [project] built without one: the app identity and
   /// build number its build gets, the project's patch key if it has one,
-  /// and one channel.
+  /// and one channel. Its ABI is [abi], by default arm64-v8a (Android) or
+  /// ios-arm64.
   static Future<HostPolicy> of(
     String project,
     ProjectConfig config, {
@@ -154,6 +159,7 @@ class HostPolicy {
     String? flavor,
     String? channel,
     String? strategy,
+    String? abi,
   }) async {
     strategy ??= 'bytecode';
     require(
@@ -189,7 +195,7 @@ class HostPolicy {
       return HostPolicy({
         'schema': '2',
         'strategy': strategy,
-        'abi': platform == 'ios' ? 'ios-arm64' : 'arm64-v8a',
+        'abi': abi ?? (platform == 'ios' ? 'ios-arm64' : 'arm64-v8a'),
         'application_id': applicationId,
         'version_code': versionCode,
         'flavor': flavor ?? 'default',

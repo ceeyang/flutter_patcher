@@ -9,6 +9,7 @@ import '../build/defines.dart';
 import '../build/host_policy.dart';
 import '../build/pipeline.dart';
 import '../build/runtime_package.dart';
+import '../sdk/abis.dart';
 import '../sdk/android.dart';
 import 'pipeline.dart';
 import 'resources.dart';
@@ -55,6 +56,7 @@ class LibappProducer implements CodeProducer {
       _p.engine!,
       _p.baselines,
       {for (final release in builtWith(resolved)) release.kind: release},
+      engines: {AndroidAbi.of(policy.fields['abi']!): _p.engine!},
     );
   }
 
@@ -79,18 +81,20 @@ class LibappProducer implements CodeProducer {
     final host = p.join(work, 'host');
     await Directory(host).create();
     final fingerprint = run.resolved.fingerprint;
+    // The one host of the release slot.
+    final abi = AndroidAbi.of(policy.fields['abi']!);
     final trust = await builder.writeHostTrust(
       run.project,
-      host,
-      policy,
-      fingerprint,
+      {abi: host},
+      {abi: policy},
+      {abi: fingerprint},
     );
     final target = await writeBootstrapEntry(
       run.project,
       bootstrapSource(
         run.app,
         run.target.substring(4),
-        fingerprint,
+        {abi.name: fingerprint},
         receipt['public_key'] as String,
         modules: false,
       ),
@@ -104,7 +108,12 @@ class LibappProducer implements CodeProducer {
       run.inputs,
     );
     run.phase = 'verify-apk';
-    final info = await builder.verifyPackage(apk, host, request, trust);
+    final info = (await builder.verifyPackage(
+      apk,
+      {abi: host},
+      request,
+      trust,
+    ))[abi]!;
     if (info['libapp_sha256'] != receipt['libapp_sha256']) {
       run.facts.changed.add('libapp.so');
     }

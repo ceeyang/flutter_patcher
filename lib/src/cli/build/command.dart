@@ -18,12 +18,10 @@ import 'pipeline.dart';
 import 'host_policy.dart';
 import '../project.dart';
 
-Future<int> buildCommand(ArgResults args) async {
-  RandomAccessFile? lock;
-  try {
-    // The target names the platform and, for Android, the package; an APK
-    // and an app bundle are the same host.
-    final (platform, package) = switch (args.rest.firstOrNull) {
+/// The platform and, for Android, the package `build` [args] names; an APK
+/// and an app bundle are the same host.
+(String, AndroidPackage) buildTarget(ArgResults args) =>
+    switch (args.rest.firstOrNull) {
       'android' => ('android', AndroidPackage.apk),
       'appbundle' => ('android', AndroidPackage.appbundle),
       'ios' => ('ios', AndroidPackage.apk),
@@ -32,12 +30,99 @@ Future<int> buildCommand(ArgResults args) async {
         'Use build android, build appbundle or build ios.',
       ),
     };
+
+/// The Android ABIs `--target-platform` names, in canonical order; null
+/// without it. iOS takes no target platform.
+List<AndroidAbi>? targetAbis(ArgResults args) {
+  final value = args['target-platform'] as String?;
+  if (value == null) return null;
+  require(
+    buildTarget(args).$1 == 'android',
+    'BUILD_CONFIG_INVALID',
+    '--target-platform is for Android builds; an iOS host is ios-arm64.',
+  );
+  return AndroidAbi.parseTargetPlatforms(value);
+}
+
+/// What `build` [args] asks for in [project]: the host policy of its first
+/// ABI (built from the project and options, or `--host-policy`), its other
+/// ABIs ([BuildRequest.policies]) and inputs. Nothing slow runs.
+Future<BuildRequest> buildRequestOf(
+  ArgResults args, {
+  required String project,
+  required ProjectConfig config,
+  List<String> flutterArgs = const [],
+  Map<String, String> defines = const {},
+}) async {
+  final (platform, package) = buildTarget(args);
+  final abis = targetAbis(args);
+  final policy = args['host-policy'] == null
+      ? await HostPolicy.of(
+          project,
+          config,
+          platform: platform,
+          applicationId: args['application-id'] as String?,
+          versionCode: args['version-code'] as String?,
+          flavor: args['flavor'] as String?,
+          channel: args['channel'] as String?,
+          strategy: args['strategy'] as String?,
+          abi: abis?.first.name,
+        )
+      : HostPolicy.read(
+          await File(args['host-policy'] as String).readAsString(),
+        );
+  require(
+    abis == null || policy.fields['abi'] == abis.first.name,
+    'BUILD_CONFIG_INVALID',
+    'The host policy is for ${policy.fields['abi']}; --target-platform '
+        'names ${abis?.first.targetPlatform} first.',
+  );
+  // The patch public key: what the host verifies envelopes with.
+  final key = args['public-key'] == null
+      ? policy.fields['fptc_key']!
+      : (await File(args['public-key'] as String).readAsString()).trim();
+  require(
+    key == '-' || rawEd25519Key(key) != null,
+    'BUILD_CONFIG_INVALID',
+    '--public-key must hold a raw Ed25519 public key in base64, or -.',
+  );
+  return BuildRequest(
+    project: project,
+    output: p.absolute(
+      args['out'] as String? ??
+          p.join(
+            project,
+            '.dart_tool/flutter_patcher/releases',
+            DateTime.now().microsecondsSinceEpoch.toString(),
+          ),
+    ),
+    publicKey: key,
+    hostPolicy: policy,
+    abis: abis,
+    target: args['target'] as String,
+    flavor: args['flavor'] as String?,
+    versionCode: args['version-code'] as String?,
+    exportMethod: args['export-method'] as String?,
+    url: config.url,
+    defines: defines,
+    flutterArgs: flutterArgs,
+    treeShakeIcons: args.flag('tree-shake-icons'),
+    obfuscate: args.flag('obfuscate'),
+    package: package,
+  );
+}
+
+Future<int> buildCommand(ArgResults args) async {
+  RandomAccessFile? lock;
+  try {
+    final (platform, package) = buildTarget(args);
     // What the build was given is checked before anything slow starts.
     require(
       args.rest.length == 1,
       'BUILD_CONFIG_INVALID',
       'Unexpected argument: ${args.rest.skip(1).firstOrNull}.',
     );
+    targetAbis(args);
     final flutterArgs = forwardedArgs(
       args,
       'BUILD_CONFIG_INVALID',
@@ -59,52 +144,14 @@ Future<int> buildCommand(ArgResults args) async {
       args['project'] as String? ?? Directory.current.path,
     );
     final config = await ProjectConfig.load(project);
-    final policy = args['host-policy'] == null
-        ? await HostPolicy.of(
-            project,
-            config,
-            platform: platform,
-            applicationId: args['application-id'] as String?,
-            versionCode: args['version-code'] as String?,
-            flavor: args['flavor'] as String?,
-            channel: args['channel'] as String?,
-            strategy: args['strategy'] as String?,
-          )
-        : HostPolicy.read(
-            await File(args['host-policy'] as String).readAsString(),
-          );
-    // The patch public key: what the host verifies envelopes with.
-    final key = args['public-key'] == null
-        ? policy.fields['fptc_key']!
-        : (await File(args['public-key'] as String).readAsString()).trim();
-    require(
-      key == '-' || rawEd25519Key(key) != null,
-      'BUILD_CONFIG_INVALID',
-      '--public-key must hold a raw Ed25519 public key in base64, or -.',
-    );
-    final request = BuildRequest(
+    final request = await buildRequestOf(
+      args,
       project: project,
-      output: p.absolute(
-        args['out'] as String? ??
-            p.join(
-              project,
-              '.dart_tool/flutter_patcher/releases',
-              DateTime.now().microsecondsSinceEpoch.toString(),
-            ),
-      ),
-      publicKey: key,
-      hostPolicy: policy,
-      target: args['target'] as String,
-      flavor: args['flavor'] as String?,
-      versionCode: args['version-code'] as String?,
-      exportMethod: args['export-method'] as String?,
-      url: config.url,
-      defines: defines,
+      config: config,
       flutterArgs: flutterArgs,
-      treeShakeIcons: args.flag('tree-shake-icons'),
-      obfuscate: args.flag('obfuscate'),
-      package: package,
+      defines: defines,
     );
+    final policy = request.hostPolicy;
     // A bytecode patch calls the host's code by name; an SO patch replaces
     // libapp.so whole, so its names are its own.
     require(
@@ -183,22 +230,25 @@ Future<int> buildCommand(ArgResults args) async {
     );
     // A new host uses the current releases; its baseline records them.
     await artifacts.selectCurrent(sdk.version);
-    final engine = await artifacts.obtain(
-      platform == 'ios' ? 'engine-ios' : 'engine',
-      sdk,
-    );
+    // Each ABI's engine, from one engine build, before any Gradle work.
+    final engines = {
+      for (final abi in request.abis)
+        abi: await artifacts.obtain(abi.engineKind, sdk),
+    };
+    checkEnginesCompatible(engines);
+    final engine = platform == 'ios'
+        ? await artifacts.obtain('engine-ios', sdk)
+        : engines.values.first;
     await artifacts.obtain('tools', sdk);
-    final engineJar = package == AndroidPackage.appbundle
-        ? artifacts.file(sdk, 'engine', 'libflutter-arm64_v8a-release.jar')
-        : null;
+    final engineJars = {
+      if (package == AndroidPackage.appbundle)
+        for (final abi in request.abis)
+          abi: artifacts.file(sdk, abi.engineKind, abi.engineJar),
+    };
     final environment = EnvironmentBuilder(cache, commands, offline: offline);
     final managed = await (platform == 'ios'
         ? environment.prepare(sdk, artifacts, ios: engine)
-        : environment.prepare(
-            sdk,
-            artifacts,
-            android: {AndroidAbi.arm64: engine},
-          ));
+        : environment.prepare(sdk, artifacts, android: engines));
     final pipeline = BuildPipeline(
       commands,
       sdk,
@@ -209,7 +259,8 @@ Future<int> buildCommand(ArgResults args) async {
       engine,
       BaselineRepository(p.join(cache, 'baselines'), baselineStore),
       artifacts.selected,
-      engineJar: engineJar,
+      engines: engines,
+      engineJars: engineJars,
     );
     final result = request.hostPolicy.fields['strategy'] == 'so'
         ? await pipeline.buildSo(request)
@@ -245,8 +296,9 @@ Future<int> buildCommand(ArgResults args) async {
   }
 }
 
-/// What build tells the terminal: the app to install and the host it is.
-/// The whole report is build.json beside the app in [output].
+/// What build tells the terminal: the app to install and the host it is,
+/// or, for a package of several hosts, its ABIs and each host's
+/// fingerprint. The whole report is build.json beside the app in [output].
 Future<Map<String, Object?>> buildSummary(
   String output,
   Map<String, dynamic> result,
@@ -267,7 +319,11 @@ Future<Map<String, Object?>> buildSummary(
     'version_code': policy.fields['version_code'],
     'strategy': policy.fields['strategy'],
     'signed': policy.signed,
-    'fingerprint': result['fingerprint'],
+    if (result['abis'] case final abis?) ...{
+      'abis': abis,
+      'fingerprints': result['host_fingerprints'],
+    } else
+      'fingerprint': result['fingerprint'],
     'report': p.join(output, 'build.json'),
   };
 }

@@ -8,6 +8,7 @@ import 'package:test/test.dart';
 import 'package:flutter_patcher/src/cli/build/outputs.dart';
 import 'package:flutter_patcher/src/cli/core.dart';
 import 'package:flutter_patcher/src/cli/patch/resources.dart';
+import 'package:flutter_patcher/src/cli/sdk/abis.dart';
 
 class AaptFixture extends Commands {
   AaptFixture(super.cache);
@@ -102,13 +103,13 @@ void main() {
           await apk.writeAsBytes(ZipEncoder().encode(archive));
         }
 
-        Future<Map<String, dynamic>> verify() => verifyBuildPackage(
+        Future<Map<String, dynamic>> verify() async => (await verifyBuildPackage(
           apk.path,
-          temp.path,
+          {AndroidAbi.arm64: temp.path},
           'fixture-aapt',
           AaptFixture(temp.path),
-          engine,
-        );
+          {AndroidAbi.arm64: engine},
+        ))[AndroidAbi.arm64]!;
         await write();
         final receipt = await verify();
         expect(receipt['application_id'], 'example.fixture');

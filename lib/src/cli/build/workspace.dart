@@ -271,7 +271,8 @@ Future<void> retireFlutterGradleCache(String home) async {
 /// `--target-platform` says, so a plugin's native libraries (this one's
 /// included) would land beside engines built for some ABIs only, and devices
 /// of the other ABIs would install the app and crash. The build names its
-/// ABIs in `FLUTTER_PATCHER_ABIS` (a comma list; arm64-v8a when unset).
+/// ABIs in `FLUTTER_PATCHER_ABIS` (a comma list; arm64-v8a when unset or
+/// empty: no filter at all would let every ABI in).
 /// `finalizeDsl` runs after the plugin and the app's own build file.
 ///
 /// An app bundle gets engine symbols (`FLUTTER_PATCHER_ENGINE_SYMBOLS`, the
@@ -292,6 +293,9 @@ gradle.beforeProject { project ->
     }
     def abis = (System.getenv('FLUTTER_PATCHER_ABIS') ?: 'arm64-v8a')
         .split(',').collect { it.trim() }.findAll { !it.isEmpty() }
+    if (abis.isEmpty()) {
+        abis = ['arm64-v8a']
+    }
     project.pluginManager.withPlugin('com.android.application') {
         def components = project.extensions.getByName('androidComponents')
         components.finalizeDsl { android ->

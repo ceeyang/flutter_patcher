@@ -37,7 +37,7 @@ void main() {
       final source = bootstrapSource(
         'demo',
         'main.dart',
-        'a' * 64,
+        {'arm64-v8a': 'a' * 64},
         'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
       );
       expect(source, contains('loadModule: loadModule'));

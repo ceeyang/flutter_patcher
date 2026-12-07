@@ -2,18 +2,28 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:flutter_patcher/src/cli/core.dart';
 import 'package:flutter_patcher/src/cli/build/pipeline.dart';
 import 'package:flutter_patcher/src/cli/build/workspace.dart';
 import 'package:flutter_patcher/src/cli/build/bootstrap.dart';
+import 'package:flutter_patcher/src/cli/build/defines.dart';
+import 'package:flutter_patcher/src/cli/build/host_policy.dart';
+import 'package:flutter_patcher/src/cli/build/outputs.dart';
+import 'package:flutter_patcher/src/cli/baseline/repository.dart';
+import 'package:flutter_patcher/src/cli/baseline/store.dart';
 import 'package:flutter_patcher/src/cli/baseline/manifest.dart';
 import 'package:flutter_patcher/src/cli/baseline/archive.dart';
+import 'package:flutter_patcher/src/cli/patch/resources.dart';
 import 'package:flutter_patcher/src/cli/sdk/abis.dart';
+import 'package:flutter_patcher/src/cli/sdk/android.dart';
+import 'package:flutter_patcher/src/cli/sdk/artifacts.dart';
 import 'package:flutter_patcher/src/cli/sdk/environment.dart';
 
 import 'baseline_test.dart' as base;
+import 'cleanup_test.dart' show AaptFixture;
 
 class PomDownload extends Downloads {
   final String text;
@@ -353,11 +363,51 @@ BUILD FAILED in 1m 27s
     final source = bootstrapSource(
       'app',
       'main.dart',
-      'a' * 64,
+      {'arm64-v8a': 'a' * 64},
       base64Encode(List.filled(32, 1)),
     );
     expect(source, contains('a' * 64));
     expect(source, contains('PatchBootstrap.run'));
+  });
+  test('a one-ABI bootstrap is the source every host had', () {
+    final fp = 'a' * 64;
+    expect(
+      bootstrapSource('app', 'main.dart', {'arm64-v8a': fp}, 'KEY'),
+      "import 'package:flutter_patcher/src/patch_bootstrap.dart';\n"
+      "import 'package:dynamic_modules/dynamic_modules.dart';\n"
+      "import 'package:dynamic_modules/host.dart' as host;\n"
+      'import "package:app/main.dart" as app;\n'
+      'const _fingerprint = "$fp";\n'
+      'const _publicKey = "KEY";\n'
+      'Future<void> main() { host.retainRuntime(); '
+      'return PatchBootstrap.run(original: app.main,\n'
+      '  fingerprint: _fingerprint, publicKeyBase64: _publicKey, '
+      'loadModule: loadModule); }\n'
+      "@pragma('vm:entry-point')\n"
+      'const flutterPatcherAppLibrary = "package:app/main.dart";\n'
+      "@pragma('vm:entry-point')\n"
+      'Function? flutterPatcherEntry(String key, Function? original, '
+      'bool start) =>\n'
+      '    PatchBootstrap.entry(key, original, start: start,\n'
+      '        fingerprint: _fingerprint, publicKeyBase64: _publicKey, '
+      'loadModule: loadModule);\n',
+    );
+    expect(
+      bootstrapSource('app', 'main.dart', {'arm64-v8a': fp}, 'KEY', modules: false),
+      "import 'package:flutter_patcher/src/patch_bootstrap.dart';\n"
+      'import "package:app/main.dart" as app;\n'
+      'const _fingerprint = "$fp";\n'
+      'const _publicKey = "KEY";\n'
+      'Future<void> main() { return PatchBootstrap.run(original: app.main,\n'
+      '  fingerprint: _fingerprint, publicKeyBase64: _publicKey); }\n'
+      "@pragma('vm:entry-point')\n"
+      'const flutterPatcherAppLibrary = "package:app/main.dart";\n'
+      "@pragma('vm:entry-point')\n"
+      'Function? flutterPatcherEntry(String key, Function? original, '
+      'bool start) =>\n'
+      '    PatchBootstrap.entry(key, original, start: start,\n'
+      '        fingerprint: _fingerprint, publicKeyBase64: _publicKey);\n',
+    );
   });
   test('bootstrap declares the entry hook for both strategies', () {
     final key = base64Encode(List.filled(32, 1));
@@ -365,7 +415,7 @@ BUILD FAILED in 1m 27s
       final source = bootstrapSource(
         'app',
         'main.dart',
-        'a' * 64,
+        {'arm64-v8a': 'a' * 64},
         key,
         modules: modules,
       );
@@ -387,6 +437,584 @@ BUILD FAILED in 1m 27s
         modules ? 2 : 0,
       );
     }
+  });
+  test('a package of several hosts picks the fingerprint of its ABI', () {
+    final one = 'a' * 64, two = 'b' * 64;
+    final source = bootstrapSource(
+      'app',
+      'main.dart',
+      // Canonical order whatever the map's.
+      {'armeabi-v7a': two, 'arm64-v8a': one},
+      'KEY',
+    );
+    expect(source, startsWith("import 'dart:ffi' show Abi;\n"));
+    expect(
+      source,
+      contains(
+        'final _fingerprint = switch (Abi.current()) { '
+        "Abi.androidArm64 => '$one', Abi.androidArm => '$two', _ => '' };\n",
+      ),
+    );
+    expect(source, isNot(contains('const _fingerprint')));
+    // Everything else is the one-ABI source.
+    expect(
+      source.replaceFirst("import 'dart:ffi' show Abi;\n", '').replaceFirst(
+        RegExp(r'final _fingerprint = .*\n'),
+        'const _fingerprint = "$one";\n',
+      ),
+      bootstrapSource('app', 'main.dart', {'arm64-v8a': one}, 'KEY'),
+    );
+    for (final bad in [
+      <String, String>{},
+      {'arm64-v8a': one, 'x86_64': two},
+      {'arm64-v8a': one, 'armeabi-v7a': 'c' * 63},
+    ]) {
+      expect(
+        () => bootstrapSource('app', 'main.dart', bad, 'KEY'),
+        throwsA(isA<Failure>()),
+        reason: '$bad',
+      );
+    }
+  });
+  test('an empty FLUTTER_PATCHER_ABIS still filters to arm64-v8a', () {
+    // Without filters the Flutter Gradle plugin would ship every ABI.
+    final abis = initScript.indexOf('def abis = ');
+    final fallback = initScript.indexOf(
+      "if (abis.isEmpty()) {\n        abis = ['arm64-v8a']\n    }",
+    );
+    expect(fallback, greaterThan(abis));
+    expect(fallback, lessThan(initScript.indexOf('pluginManager.withPlugin')));
+  });
+  test('one ABI traces gen_snapshot itself; several leave it to '
+      'flutter_tools', () {
+    expect(hostCompileOptions('i.yaml', 'd.json', trace: 't.json'), [
+      '--extra-front-end-options=--dynamic-interface=i.yaml,'
+          '--dump-detailed-dynamic-interface=d.json',
+      '--extra-gen-snapshot-options=--trace-precompiler-to=t.json,'
+          '--guard_single_target_calls,--lazy_dyn_module_tearoffs',
+    ]);
+    expect(hostCompileOptions('i.yaml', 'd.json'), [
+      '--extra-front-end-options=--dynamic-interface=i.yaml,'
+          '--dump-detailed-dynamic-interface=d.json',
+      '--extra-gen-snapshot-options=--guard_single_target_calls,'
+          '--lazy_dyn_module_tearoffs',
+    ]);
+  });
+  group('multi-ABI Android build', () {
+    late String root, project;
+    final arm64Engine = {'build_id': 'engine-arm64-1'},
+        v7aEngine = {'build_id': 'engine-v7a-1'};
+    setUp(() async {
+      root = (await Directory.systemTemp.createTemp('build-abis-')).path;
+      project = p.join(root, 'project');
+      await Directory(p.join(project, 'android/app/src/main'))
+          .create(recursive: true);
+    });
+    tearDown(() => Directory(root).delete(recursive: true));
+
+    HostPolicy policy([String abi = 'arm64-v8a']) => HostPolicy({
+      'schema': '2',
+      'strategy': 'bytecode',
+      'abi': abi,
+      'application_id': 'com.example.app',
+      'version_code': '3',
+      'flavor': 'default',
+      'channel': 'production',
+      'fptc_key': '-',
+    });
+    BuildPipeline pipeline({Map<AndroidAbi, String> jars = const {}}) {
+      final cache = p.join(root, 'cache');
+      return BuildPipeline(
+        Commands(cache),
+        SdkIdentity(
+          p.join(root, 'sdk'),
+          '3.50.1',
+          'e' * 40,
+          '3.14.0',
+          'f' * 40,
+        ),
+        p.join(cache, 'flutter', '3.50.1'),
+        'tools.dill',
+        cache,
+        'aapt',
+        arm64Engine,
+        BaselineRepository(
+          p.join(cache, 'baselines'),
+          FileBaselineStore(p.join(root, 'store')),
+        ),
+        const {},
+        engines: {AndroidAbi.arm64: arm64Engine, AndroidAbi.armeabiV7a: v7aEngine},
+        engineJars: jars,
+      );
+    }
+
+    BuildRequest request(List<AndroidAbi> abis, {bool bundle = false}) =>
+        BuildRequest(
+          project: project,
+          output: p.join(root, 'out'),
+          publicKey: '-',
+          hostPolicy: policy(abis.first.name),
+          abis: abis,
+          package: bundle ? AndroidPackage.appbundle : AndroidPackage.apk,
+        );
+
+    test('each host has its policy, its trust asset and its own '
+        'host_policy.json', () async {
+      final both = request([AndroidAbi.arm64, AndroidAbi.armeabiV7a]);
+      expect(both.policies.keys, [AndroidAbi.arm64, AndroidAbi.armeabiV7a]);
+      expect(both.policies[AndroidAbi.arm64], same(both.hostPolicy));
+      expect(
+        both.policies[AndroidAbi.armeabiV7a]!.canonical,
+        policy('armeabi-v7a').canonical,
+      );
+      final dirs = {
+        for (final abi in both.abis) abi: p.join(root, 'baseline-${abi.name}'),
+      };
+      for (final dir in dirs.values) {
+        await Directory(dir).create();
+      }
+      final fingerprints = {
+        AndroidAbi.arm64: 'a' * 64,
+        AndroidAbi.armeabiV7a: 'b' * 64,
+      };
+      final trust = await pipeline().writeHostTrust(
+        project,
+        dirs,
+        both.policies,
+        fingerprints,
+        url: 'https://example.com/patches',
+      );
+      for (final abi in both.abis) {
+        final policy = both.policies[abi]!;
+        expect(
+          await File(p.join(dirs[abi]!, 'host_policy.json')).readAsString(),
+          policy.canonical,
+        );
+        expect(trust[abi], jsonEncode({
+          'policy': policy.canonical,
+          'fingerprint': fingerprints[abi],
+          'policy_sha256': policy.digest,
+          'url': 'https://example.com/patches',
+        }));
+        expect(
+          await File(
+            p.join(project, 'android/app/src/main', abi.hostTrustAsset),
+          ).readAsString(),
+          trust[abi],
+        );
+      }
+    });
+    test('one arm64 host writes the one asset it always had', () async {
+      final dir = p.join(root, 'baseline');
+      await Directory(dir).create();
+      final one = request([AndroidAbi.arm64]);
+      final trust = await pipeline().writeHostTrust(
+        project,
+        {AndroidAbi.arm64: dir},
+        one.policies,
+        {AndroidAbi.arm64: 'a' * 64},
+      );
+      expect(trust.keys, [AndroidAbi.arm64]);
+      expect(trust[AndroidAbi.arm64], jsonEncode({
+        'policy': one.hostPolicy.canonical,
+        'fingerprint': 'a' * 64,
+        'policy_sha256': one.hostPolicy.digest,
+      }));
+      expect(
+        await Directory(
+          p.join(project, 'android/app/src/main/assets/flutter_patcher'),
+        ).list().map((e) => p.basename(e.path)).toList(),
+        ['host-trust.json'],
+      );
+    });
+    test('a project of its own host trust asset of any ABI is refused',
+        () async {
+      final asset = File(
+        p.join(
+          project,
+          'android/app/src/main',
+          AndroidAbi.armeabiV7a.hostTrustAsset,
+        ),
+      );
+      await asset.parent.create(recursive: true);
+      await asset.writeAsString('{}');
+      final dir = p.join(root, 'baseline');
+      await Directory(dir).create();
+      await expectLater(
+        pipeline().writeHostTrust(
+          project,
+          {AndroidAbi.arm64: dir},
+          request([AndroidAbi.arm64]).policies,
+          {AndroidAbi.arm64: 'a' * 64},
+        ),
+        throwsA(
+          isA<Failure>().having((e) => e.code, 'code', 'BUILD_CONFIG_INVALID'),
+        ),
+      );
+    });
+    test('the request ABIs must start with the policy\'s, in canonical '
+        'order', () async {
+      final target = File(p.join(project, 'lib/main.dart'));
+      await target.parent.create(recursive: true);
+      await target.writeAsString('void main() {}');
+      for (final abis in [
+        [AndroidAbi.armeabiV7a, AndroidAbi.arm64],
+        [AndroidAbi.arm64, AndroidAbi.arm64],
+        <AndroidAbi>[],
+      ]) {
+        await expectLater(
+          BuildRequest(
+            project: project,
+            output: p.join(root, 'out'),
+            publicKey: '-',
+            hostPolicy: policy(),
+            abis: abis,
+          ).validate(),
+          throwsA(
+            isA<Failure>().having(
+              (e) => e.code,
+              'code',
+              'BUILD_CONFIG_INVALID',
+            ),
+          ),
+          reason: '$abis',
+        );
+      }
+      // Without ABIs, the policy's.
+      expect(
+        BuildRequest(
+          project: project,
+          output: p.join(root, 'out'),
+          publicKey: '-',
+          hostPolicy: policy('armeabi-v7a'),
+        ).abis,
+        [AndroidAbi.armeabiV7a],
+      );
+    });
+
+    Future<(List<String>, Map<String, String>)> assemble(
+      BuildRequest request, {
+      String? codeSize,
+      BuildPipeline? using,
+    }) async {
+      List<String>? args;
+      Map<String, String>? captured;
+      final apk = await (using ?? pipeline()).assembleAndroid(
+        (executable, arguments, {cwd, env}) async {
+          args = arguments;
+          captured = env;
+          // Where flutter build leaves an app bundle.
+          final aab = File(
+            p.join(project, 'build/app/outputs/bundle/release/app-release.aab'),
+          );
+          await aab.parent.create(recursive: true);
+          await aab.writeAsString('aab');
+          return '';
+        },
+        project,
+        request,
+        'lib/main.dart',
+        const ['--extra'],
+        BuildInputs(
+          target: 'lib/main.dart',
+          defines: const {},
+          builtins: const {'FLUTTER_BUILD_NUMBER': '3'},
+        ),
+        codeSizeDirectory: codeSize,
+      );
+      expect(apk, await request.package.output(project, null));
+      return (args!, captured!);
+    }
+
+    String platforms(List<String> args) =>
+        args[args.indexOf('--target-platform') + 1];
+
+    test('one arm64 host builds as it always did', () async {
+      final (args, env) = await assemble(request([AndroidAbi.arm64]));
+      expect(platforms(args), 'android-arm64');
+      expect(env['FLUTTER_PATCHER_ABIS'], 'arm64-v8a');
+      expect(env.containsKey('FLUTTER_PATCHER_CODE_SIZE_DIR'), isFalse);
+      expect(
+        env['FLUTTER_STORAGE_BASE_URL'],
+        endsWith('/mirrors/3.50.1/engine-arm64-1/'),
+      );
+      expect(args.last, '--extra');
+    });
+    test('several hosts are one flutter build of every ABI', () async {
+      final codeSize = p.join(root, 'code-size');
+      final (args, env) = await assemble(
+        request([AndroidAbi.arm64, AndroidAbi.armeabiV7a]),
+        codeSize: codeSize,
+      );
+      expect(platforms(args), 'android-arm64,android-arm');
+      expect('--target-platform'.allMatches(args.join(' ')).length, 1);
+      expect(env['FLUTTER_PATCHER_ABIS'], 'arm64-v8a,armeabi-v7a');
+      expect(env['FLUTTER_PATCHER_CODE_SIZE_DIR'], codeSize);
+      expect(
+        env['FLUTTER_STORAGE_BASE_URL'],
+        endsWith('/mirrors/3.50.1/engine-arm64-1+engine-v7a-1/'),
+      );
+    });
+    test('an armeabi-v7a host alone uses its engine only', () async {
+      final (args, env) = await assemble(request([AndroidAbi.armeabiV7a]));
+      expect(platforms(args), 'android-arm');
+      expect(env['FLUTTER_PATCHER_ABIS'], 'armeabi-v7a');
+      expect(
+        env['FLUTTER_STORAGE_BASE_URL'],
+        endsWith('/mirrors/3.50.1/engine-v7a-1/'),
+      );
+    });
+    test('an app bundle of several hosts has each engine\'s symbols',
+        () async {
+      final jars = <AndroidAbi, String>{};
+      for (final abi in AndroidAbi.all) {
+        final jar = p.join(root, abi.engineJar);
+        await File(jar).writeAsBytes(
+          ZipEncoder().encodeBytes(
+            Archive()
+              ..addFile(ArchiveFile.bytes(abi.libflutter, utf8.encode(abi.name))),
+          ),
+        );
+        jars[abi] = jar;
+      }
+      final (_, env) = await assemble(
+        request([AndroidAbi.arm64, AndroidAbi.armeabiV7a], bundle: true),
+        using: pipeline(jars: jars),
+      );
+      final symbols = env['FLUTTER_PATCHER_ENGINE_SYMBOLS']!;
+      for (final abi in AndroidAbi.all) {
+        expect(
+          await File(p.join(symbols, abi.name, 'libflutter.so.sym'))
+              .readAsString(),
+          abi.name,
+        );
+      }
+    });
+    test('an ABI without its engine is refused', () async {
+      final only = BuildPipeline(
+        Commands(p.join(root, 'cache')),
+        SdkIdentity(p.join(root, 'sdk'), '3.50.1', 'e' * 40, '3.14.0', 'f' * 40),
+        p.join(root, 'managed'),
+        'tools.dill',
+        p.join(root, 'cache'),
+        'aapt',
+        arm64Engine,
+        BaselineRepository(
+          p.join(root, 'cache', 'baselines'),
+          FileBaselineStore(p.join(root, 'store')),
+        ),
+        const {},
+        engines: {AndroidAbi.arm64: arm64Engine},
+      );
+      await expectLater(
+        assemble(
+          request([AndroidAbi.arm64, AndroidAbi.armeabiV7a]),
+          using: only,
+        ),
+        throwsA(
+          isA<Failure>().having(
+            (e) => e.code,
+            'code',
+            'ENGINE_ARTIFACT_MISSING',
+          ),
+        ),
+      );
+    });
+  });
+  group('a fat package', () {
+    late Directory temp;
+    late File apk;
+    final engines = <AndroidAbi, Map<String, dynamic>>{};
+    final engineBytes = {
+      AndroidAbi.arm64: [1, 2, 3],
+      AndroidAbi.armeabiV7a: [1, 2, 4],
+    };
+    final appBytes = {
+      AndroidAbi.arm64: [4, 5, 6],
+      AndroidAbi.armeabiV7a: [4, 5, 7],
+    };
+    for (final abi in AndroidAbi.all) {
+      engines[abi] = {
+        'files': [
+          {
+            'role': 'engine',
+            'contents': [
+              {
+                'size': engineBytes[abi]!.length,
+                'sha256': sha256.convert(engineBytes[abi]!).toString(),
+              },
+            ],
+          },
+        ],
+      };
+    }
+    setUp(() async {
+      temp = await Directory.systemTemp.createTemp('fat-package-');
+      apk = File(p.join(temp.path, 'app.apk'));
+    });
+    tearDown(() => temp.delete(recursive: true));
+
+    Future<void> write({
+      List<AndroidAbi> abis = AndroidAbi.all,
+      Map<String, String> trust = const {},
+    }) async {
+      final archive = Archive();
+      void add(String name, List<int> bytes) =>
+          archive.addFile(ArchiveFile(name, bytes.length, bytes));
+      for (final abi in abis) {
+        add(abi.libflutter, engineBytes[abi]!);
+        add(abi.libapp, appBytes[abi]!);
+      }
+      trust.forEach((name, text) => add(name, utf8.encode(text)));
+      add('assets/flutter_assets/message.txt', [7, 8]);
+      add(
+        'assets/flutter_assets/AssetManifest.bin',
+        AssetCodec.encode({
+          'message.txt': [
+            {'asset': 'message.txt'},
+          ],
+        }),
+      );
+      await apk.writeAsBytes(ZipEncoder().encode(archive));
+    }
+
+    Future<Map<AndroidAbi, Map<String, dynamic>>> verify(
+      List<AndroidAbi> abis, {
+      Map<AndroidAbi, String>? trust,
+    }) async {
+      final dirs = <AndroidAbi, String>{};
+      for (final abi in abis) {
+        dirs[abi] = (await temp.createTemp(abi.name)).path;
+      }
+      return verifyBuildPackage(
+        apk.path,
+        dirs,
+        'fixture-aapt',
+        AaptFixture(temp.path),
+        {for (final abi in abis) abi: engines[abi]!},
+        expectedHostTrust: trust,
+      );
+    }
+
+    test('gives each ABI its receipt', () async {
+      await write(
+        trust: {
+          AndroidAbi.arm64.hostTrustAsset: 'arm64 trust',
+          AndroidAbi.armeabiV7a.hostTrustAsset: 'v7a trust',
+        },
+      );
+      final receipts = await verify(
+        AndroidAbi.all,
+        trust: {
+          AndroidAbi.arm64: 'arm64 trust',
+          AndroidAbi.armeabiV7a: 'v7a trust',
+        },
+      );
+      expect(receipts.keys, AndroidAbi.all);
+      for (final abi in AndroidAbi.all) {
+        expect(
+          receipts[abi]!['libapp_sha256'],
+          sha256.convert(appBytes[abi]!).toString(),
+        );
+        for (final shared in [
+          'application_id',
+          'version_code',
+          'apk_sha256',
+          'resources',
+        ]) {
+          expect(
+            receipts[abi]![shared],
+            receipts[AndroidAbi.arm64]![shared],
+            reason: shared,
+          );
+        }
+      }
+      expect(
+        receipts[AndroidAbi.arm64]!['libapp_sha256'],
+        isNot(receipts[AndroidAbi.armeabiV7a]!['libapp_sha256']),
+      );
+    });
+    test('is no arm64 host', () async {
+      await write();
+      await expectLater(
+        verify([AndroidAbi.arm64]),
+        throwsA(
+          isA<Failure>()
+              .having((e) => e.code, 'code', 'BUILD_APK_INVALID')
+              .having(
+                (e) => e.message,
+                'message',
+                contains(
+                  'The APK has native code for other ABIs than arm64-v8a, ',
+                ),
+              ),
+        ),
+      );
+    });
+    test('carries no trust of an ABI it was not built for', () async {
+      await write(
+        abis: [AndroidAbi.arm64],
+        trust: {
+          AndroidAbi.arm64.hostTrustAsset: 'arm64 trust',
+          AndroidAbi.armeabiV7a.hostTrustAsset: 'stale',
+        },
+      );
+      await expectLater(
+        verify([AndroidAbi.arm64], trust: {AndroidAbi.arm64: 'arm64 trust'}),
+        throwsA(
+          isA<Failure>().having((e) => e.code, 'code', 'BUILD_APK_INVALID'),
+        ),
+      );
+    });
+    test('needs the libapp.so of every ABI', () async {
+      await write();
+      final archive = ZipDecoder().decodeBytes(await apk.readAsBytes());
+      final kept = Archive();
+      for (final file in archive) {
+        if (file.name != AndroidAbi.armeabiV7a.libapp) kept.addFile(file);
+      }
+      await apk.writeAsBytes(ZipEncoder().encode(kept));
+      await expectLater(
+        verify(AndroidAbi.all),
+        throwsA(
+          isA<Failure>().having((e) => e.code, 'code', 'BUILD_APK_INVALID'),
+        ),
+      );
+    });
+  });
+  test('a package of one host reports as it always did; of several, each '
+      'host', () {
+    final arm64 = {
+      'status': 'build_archived',
+      'application_id': 'com.example.app',
+      'version_code': '3',
+      'apk_sha256': 'c' * 64,
+      'fingerprint': 'a' * 64,
+    };
+    final v7a = {...arm64, 'fingerprint': 'b' * 64};
+    expect(packageReport({'arm64-v8a': arm64}), same(arm64));
+    expect(packageReceipt({AndroidAbi.arm64: 'a' * 64}), isEmpty);
+    expect(
+      packageReceipt({
+        AndroidAbi.armeabiV7a: 'b' * 64,
+        AndroidAbi.arm64: 'a' * 64,
+      }),
+      {
+        'package_abis': ['arm64-v8a', 'armeabi-v7a'],
+        'host_fingerprints': {'arm64-v8a': 'a' * 64, 'armeabi-v7a': 'b' * 64},
+      },
+    );
+    final report = packageReport({'arm64-v8a': arm64, 'armeabi-v7a': v7a});
+    expect(report['status'], 'build_archived');
+    expect(report['abis'], ['arm64-v8a', 'armeabi-v7a']);
+    expect(report['hosts'], {'arm64-v8a': arm64, 'armeabi-v7a': v7a});
+    expect(report['host_fingerprints'], {
+      'arm64-v8a': 'a' * 64,
+      'armeabi-v7a': 'b' * 64,
+    });
+    expect(report['application_id'], 'com.example.app');
+    expect(report['device_verified'], false);
+    expect(report.containsKey('fingerprint'), isFalse);
   });
   test(
     'schema 2 archive preserves compiler evidence and rejects receipt drift',

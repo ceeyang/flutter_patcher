@@ -140,6 +140,41 @@ void main() {
       });
     });
 
+    test('a host of a package of several hosts records the package in its '
+        'release; its compile object is that of a host alone', () async {
+      final first = await save('42');
+      final fp = first['fingerprint'] as String;
+      Future<void> receipt(Map<String, dynamic> package) => base.writeReceipt(
+        input,
+        versionCode: '43',
+        overrides: {'apk_sha256': 'e' * 64, ...package},
+      );
+      final package = {
+        'package_abis': ['arm64-v8a', 'armeabi-v7a'],
+        'host_fingerprints': {'arm64-v8a': fp, 'armeabi-v7a': 'b' * 64},
+      };
+      // The package names this host by its fingerprint.
+      await receipt({
+        ...package,
+        'host_fingerprints': {'arm64-v8a': 'c' * 64, 'armeabi-v7a': 'b' * 64},
+      });
+      await expectLater(save('43'), throwsA(isA<Failure>()));
+      await receipt({...package, 'package_abis': ['armeabi-v7a']});
+      await expectLater(save('43'), throwsA(isA<Failure>()));
+      await receipt(package);
+      final second = await save('43');
+      expect(second['compile']['status'], 'existing');
+      final fresh = BaselineRepository(p.join(temp.path, 'fresh'), store);
+      final resolved = await fresh.resolve('prod', '43');
+      expect(resolved.receipt['package_abis'], package['package_abis']);
+      expect(resolved.receipt['host_fingerprints'], package['host_fingerprints']);
+      expect(
+        (await fresh.resolve('prod', '42')).receipt.containsKey('package_abis'),
+        isFalse,
+      );
+      await fresh.verifyRelease('prod', '43');
+    });
+
     test('a different public key needs a new versionCode', () async {
       await save('42');
       await base.writeReceipt(

@@ -35,7 +35,37 @@ const releaseReceiptKeys = {
   'artifacts',
   'engine_capabilities',
   'build_inputs',
+  // Only of a host packaged beside others ([packageReceiptKeys]).
+  'package_abis',
+  'host_fingerprints',
 };
+
+/// Release receipt keys of a host whose package carries hosts of several
+/// ABIs: the package's ABIs and each one's fingerprint. A release without
+/// them is the package's only host.
+const packageReceiptKeys = {'package_abis', 'host_fingerprints'};
+
+/// Whether [receipt]'s package keys, if any, are a package of several
+/// hosts that has the release of [abi] with [fingerprint].
+bool validPackageReceipt(
+  Map<String, dynamic> receipt,
+  String abi,
+  String fingerprint,
+) {
+  final abis = receipt['package_abis'], hosts = receipt['host_fingerprints'];
+  if (abis == null && hosts == null) return true;
+  return abis is List &&
+      abis.length > 1 &&
+      abis.every(platformOfAbi.containsKey) &&
+      abis.toSet().length == abis.length &&
+      abis.contains(abi) &&
+      hosts is Map &&
+      hosts.length == abis.length &&
+      abis.every(
+        (a) => baselineHash.hasMatch('${hosts[a]}'),
+      ) &&
+      hosts[abi] == fingerprint;
+}
 
 /// Differ between rebuilds of identical inputs (APK signing blocks, host OS),
 /// so they never take part in an identity comparison.
@@ -180,6 +210,8 @@ SplitBaseline splitBaseline(
     // Absent from hosts built before build inputs were recorded.
     if (receipt.containsKey('build_inputs'))
       'build_inputs': receipt['build_inputs'],
+    for (final key in packageReceiptKeys)
+      if (receipt.containsKey(key)) key: receipt[key],
   };
   final release = <String, dynamic>{
     'schema': 5,
@@ -376,6 +408,14 @@ Future<Map<String, dynamic>> verifyReleaseObject(
   if (!receipt.containsKey('build_inputs')) {
     receiptKeys.remove('build_inputs');
   }
+  // And a host alone in its package any record of the package.
+  for (final key in packageReceiptKeys) {
+    if (!receipt.containsKey(key)) receiptKeys.remove(key);
+  }
+  valid(
+    validPackageReceipt(receipt, '${m['abi']}', '${ref['fingerprint']}'),
+    'Release receipt package differs.',
+  );
   valid(
     receipt.length == receiptKeys.length + 4 &&
         receipt.keys.toSet().containsAll({

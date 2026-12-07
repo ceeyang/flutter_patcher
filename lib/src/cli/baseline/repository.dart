@@ -439,6 +439,8 @@ class BaselineRepository {
         k: receipt[k],
       if (receipt.containsKey('build_inputs'))
         'build_inputs': receipt['build_inputs'],
+      for (final key in packageReceiptKeys)
+        if (receipt.containsKey(key)) key: receipt[key],
       'build_id': buildId,
     };
     await File(p.join(dir, 'release_receipt.json'))

@@ -138,6 +138,15 @@ ArgParser parser() {
     )
     ..addOption('channel', help: 'Publication channel; default production.')
     ..addOption(
+      'target-platform',
+      valueHelp: 'android-arm64,android-arm',
+      help:
+          'Android only: the ABIs the package carries, comma-separated: '
+          'android-arm64 (arm64-v8a, the default) and/or android-arm '
+          '(armeabi-v7a). Each is a host of its own, with its own baseline '
+          'and patches.',
+    )
+    ..addOption(
       'application-id',
       help: 'When the Gradle or Xcode project does not name exactly one.',
     )
@@ -485,27 +494,44 @@ Future<int> doctor(ArgResults args, {bool generateInterface = false}) async {
     );
     // 32-bit hosts need their own engine release, which not every Flutter
     // version has.
+    // An optional ABI: its check never fails doctor or interface, and a
+    // failure of it is a warning.
     const v7a = AndroidAbi.armeabiV7a;
-    if (!store.selected.containsKey(v7a.engineKind)) {
+    if (generateInterface) {
+      pending(
+        'engine_armeabi_v7a',
+        'Not needed to prepare an interface; doctor checks it.',
+      );
+    } else if (!store.selected.containsKey(v7a.engineKind)) {
       pending(
         'engine_armeabi_v7a',
         'Flutter ${sdk.version} has no published armeabi-v7a engine; '
             'android-arm hosts cannot be built.',
       );
     } else {
-      await check(
-        'engine_armeabi_v7a',
-        () async {
-          final v7aEngine = await store.obtain(v7a.engineKind, sdk);
-          final engines = {AndroidAbi.arm64: engine, v7a: v7aEngine};
-          checkEnginesCompatible(engines);
-          await environment.prepare(sdk, store, android: engines);
-          await environment.pairSmoke(sdk, managed, abi: v7a);
-          report['engine_armeabi_v7a_build_id'] = v7aEngine['build_id'];
-        },
-        'armeabi-v7a engine verified; its gen_snapshot compiled a minimal '
-            '32-bit ARM AOT ELF',
-      );
+      try {
+        final v7aEngine = await store.obtain(v7a.engineKind, sdk);
+        final engines = {AndroidAbi.arm64: engine, v7a: v7aEngine};
+        checkEnginesCompatible(engines);
+        await environment.prepare(sdk, store, android: engines);
+        await environment.pairSmoke(sdk, managed, abi: v7a);
+        report['engine_armeabi_v7a_build_id'] = v7aEngine['build_id'];
+        checks.add({
+          'id': 'engine_armeabi_v7a',
+          'status': 'passed',
+          'message':
+              'armeabi-v7a engine verified; its gen_snapshot compiled a '
+              'minimal 32-bit ARM AOT ELF',
+        });
+      } catch (error) {
+        checks.add({
+          'id': 'engine_armeabi_v7a',
+          'status': 'warning',
+          'message':
+              'android-arm hosts cannot be built: '
+              '${error is Failure ? '${error.code}: ${error.message}' : error}',
+        });
+      }
     }
     // build ios needs these; patch ios runs on every host without them.
     if (host.os == 'macos') {

@@ -61,6 +61,30 @@ void main() {
     );
   });
 
+  test('names every host of a package of several', () async {
+    final fingerprints = {'arm64-v8a': 'ab' * 32, 'armeabi-v7a': 'cd' * 32};
+    final summary = await buildSummary(output.path, {
+      'status': 'build_archived',
+      'abis': ['arm64-v8a', 'armeabi-v7a'],
+      'host_fingerprints': fingerprints,
+      'hosts': {
+        for (final e in fingerprints.entries)
+          e.key: {...report, 'fingerprint': e.value},
+      },
+    }, policy('-'));
+    expect(summary['abis'], ['arm64-v8a', 'armeabi-v7a']);
+    expect(summary['fingerprints'], fingerprints);
+    expect(summary.containsKey('fingerprint'), isFalse);
+    expect(summary['app'], p.join(output.path, 'app-release.apk'));
+    expect(jsonEncode(summary).length, lessThan(800));
+  });
+
+  test('a host alone names no ABIs', () async {
+    final summary = await buildSummary(output.path, report, policy('-'));
+    expect(summary.containsKey('abis'), isFalse);
+    expect(summary.containsKey('fingerprints'), isFalse);
+  });
+
   test('says whether the host accepts only signed files', () async {
     final key = base64Encode(List.filled(32, 1));
     expect(

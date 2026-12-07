@@ -228,7 +228,7 @@ void main() {
         '--debug',
         '--profile',
         '--release',
-        '--target-platform=android-arm',
+        // --target-platform is build's own option (the ABIs of its hosts).
         '--split-per-abi',
         '--no-pub',
         // --obfuscate is build's own option; where the symbols go is not.

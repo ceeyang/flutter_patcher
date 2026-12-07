@@ -128,6 +128,46 @@ void main() {
     await expectLater(saveSo(), fails('BASELINE_RELEASE_CONFLICT'));
   });
 
+  test('an SO host of a package of several hosts records the package', () async {
+    final v7a = policy(change: {'abi': 'armeabi-v7a'});
+    final m = base.metadata();
+    String fp(HostPolicy host) => soFingerprint(
+      m['flutter_version'] as String,
+      m['engine_commit'] as String,
+      m['build_id'] as String,
+      host.digest,
+    );
+    final package = {
+      'package_abis': ['arm64-v8a', 'armeabi-v7a'],
+      'host_fingerprints': {
+        'arm64-v8a': fp(policy()),
+        'armeabi-v7a': fp(v7a),
+      },
+    };
+    for (final host in [policy(), v7a]) {
+      await saveSo(host: host, receipt: package);
+    }
+    expect(
+      (await f.stored()).keys,
+      containsAll([
+        'release-prod-42-arm64-v8a.tar.gz',
+        'release-prod-42-armeabi-v7a.tar.gz',
+      ]),
+    );
+    final fresh = BaselineRepository(p.join(f.temp.path, 'fresh'), f.store);
+    for (final abi in ['arm64-v8a', 'armeabi-v7a']) {
+      final resolved = await fresh.resolve('prod', '42', abi: abi);
+      expect(resolved.fingerprint, (package['host_fingerprints'] as Map)[abi]);
+      expect(resolved.receipt['package_abis'], package['package_abis']);
+      expect(
+        resolved.receipt['host_fingerprints'],
+        package['host_fingerprints'],
+      );
+    }
+    // The same slot alone is another release.
+    await expectLater(saveSo(), fails('BASELINE_RELEASE_CONFLICT'));
+  });
+
   test('policy strategy, key and identity must match the SO release', () async {
     await expectLater(
       saveSo(host: policy(change: {'strategy': 'bytecode'})),
