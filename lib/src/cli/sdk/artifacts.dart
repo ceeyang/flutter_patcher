@@ -425,7 +425,18 @@ Future<void> validateFiles(
     } else {
       final archive = ZipDecoder().decodeBytes(bytes);
       if (row['role'] == 'engine') {
-        final abi = AndroidAbi.of('${row['abi']}');
+        final abi = AndroidAbi.ofEngineKind(
+          AndroidAbi.all
+                  .where((a) => a.name == row['abi'])
+                  .firstOrNull
+                  ?.engineKind ??
+              '',
+        );
+        require(
+          abi != null,
+          'ENGINE_MANIFEST_INVALID',
+          'Unknown engine ABI ${row['abi']}.',
+        );
         final record = (row['contents'] as List).single;
         final entries = archive.files
             .where((entry) => entry.name == record['name'])
@@ -443,9 +454,9 @@ Future<void> validateFiles(
           'Engine jar inner SO mismatch.',
         );
         require(
-          isElf(content, abi),
+          isElf(content, abi!),
           'ARTIFACT_INVALID',
-          'Engine SO is not ${abi.name} ELF.',
+          'Engine SO is not ${abi.elfLabel} ELF.',
         );
       } else {
         require(

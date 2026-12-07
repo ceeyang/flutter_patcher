@@ -441,6 +441,43 @@ void main() {
         ),
       );
     });
+    test('an arm64 SO of the wrong ELF keeps the legacy message', () async {
+      final so = List<int>.filled(32, 0)
+        ..setRange(0, 6, [127, 69, 76, 70, 1, 1])
+        ..[18] = 40;
+      final jar = 'libflutter-arm64_v8a-release.jar';
+      fixture.bytes[jar] = ZipEncoder().encode(
+        Archive()..addFile(ArchiveFile('lib/arm64-v8a/libflutter.so', 32, so)),
+      );
+      final manifest = copy(fixture.engine);
+      final row = manifest['files'][0] as Map;
+      row['size'] = fixture.bytes[jar]!.length;
+      row['sha256'] = sha256.convert(fixture.bytes[jar]!).toString();
+      row['contents'][0]['sha256'] = sha256.convert(so).toString();
+      for (final entry in fixture.bytes.entries) {
+        await File(p.join(temp.path, entry.key)).writeAsBytes(entry.value);
+      }
+      await expectLater(
+        validateFiles(temp.path, manifest, host: sdk.host),
+        throwsA(
+          isA<Failure>().having(
+            (e) => e.message,
+            'message',
+            'Engine SO is not arm64 ELF.',
+          ),
+        ),
+      );
+    });
+    test('an unknown ABI in a manifest is a manifest error', () async {
+      final manifest = fixture.v7a()..['files'][0]['abi'] = 'x86';
+      for (final entry in fixture.bytes.entries) {
+        await File(p.join(temp.path, entry.key)).writeAsBytes(entry.value);
+      }
+      await expectLater(
+        validateFiles(temp.path, manifest, host: sdk.host),
+        throwsA(failure('ENGINE_MANIFEST_INVALID')),
+      );
+    });
     test('engines of one host must share commit and patches', () {
       final arm64 = copy(fixture.engine);
       checkEnginesCompatible({
@@ -452,7 +489,10 @@ void main() {
         ..['patches'] = [
           {'file': 'p.patch', 'sha256': '9' * 64},
         ];
-      for (final bad in [other, patched]) {
+      final api = fixture.v7a()..['engine_api'] = 2;
+      final caps = fixture.v7a()..['capabilities'] = ['asset_overlay'];
+      final version = fixture.v7a()..['flutter_version'] = '3.50.1';
+      for (final bad in [other, patched, api, caps, version]) {
         expect(
           () => checkEnginesCompatible({
             AndroidAbi.arm64: arm64,

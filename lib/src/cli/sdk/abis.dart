@@ -6,6 +6,9 @@ class AndroidAbi {
   final String name, targetPlatform, engineKind, mavenId, sdkDir;
   final String hostTrustAsset;
 
+  /// How an ELF mismatch names the ABI (arm64's message predates the table).
+  final String elfLabel;
+
   /// ELF `EI_CLASS` (1 = 32-bit, 2 = 64-bit) and `e_machine`.
   final int elfClass, elfMachine;
 
@@ -18,6 +21,7 @@ class AndroidAbi {
     this.elfClass,
     this.elfMachine,
     this.hostTrustAsset,
+    this.elfLabel,
   );
 
   static const arm64 = AndroidAbi._(
@@ -29,6 +33,7 @@ class AndroidAbi {
     2,
     183,
     'assets/flutter_patcher/host-trust.json',
+    'arm64',
   );
   static const armeabiV7a = AndroidAbi._(
     'armeabi-v7a',
@@ -39,6 +44,7 @@ class AndroidAbi {
     1,
     40,
     'assets/flutter_patcher/host-trust-armeabi-v7a.json',
+    'armeabi-v7a',
   );
 
   /// Canonical order.
@@ -96,7 +102,8 @@ bool isElf(List<int> bytes, AndroidAbi abi) =>
     bytes[19] == 0;
 
 /// Engine releases of one host's ABIs must come from the same engine and
-/// patch set, or the host would mix Flutter runtimes.
+/// patch set, or the host would mix Flutter runtimes. The manifests must
+/// already have passed `checkManifest`: their fields are read unguarded.
 void checkEnginesCompatible(Map<AndroidAbi, Map<String, dynamic>> manifests) {
   if (manifests.length < 2) return;
   String patches(Map<String, dynamic> m) => (m['patches'] as List)
@@ -105,11 +112,14 @@ void checkEnginesCompatible(Map<AndroidAbi, Map<String, dynamic>> manifests) {
   final first = manifests.entries.first;
   for (final entry in manifests.entries.skip(1)) {
     require(
-      entry.value['engine_commit'] == first.value['engine_commit'] &&
-          entry.value['engine_stamp'] == first.value['engine_stamp'],
+      entry.value['flutter_version'] == first.value['flutter_version'] &&
+          entry.value['engine_commit'] == first.value['engine_commit'] &&
+          entry.value['engine_stamp'] == first.value['engine_stamp'] &&
+          entry.value['engine_api'] == first.value['engine_api'] &&
+          '${entry.value['capabilities']}' == '${first.value['capabilities']}',
       'ENGINE_MANIFEST_INVALID',
       '${entry.key.name} and ${first.key.name} engines are from different '
-          'engine commits.',
+          'engine builds.',
     );
     require(
       patches(entry.value) == patches(first.value),
