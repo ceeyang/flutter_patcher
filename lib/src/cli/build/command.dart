@@ -112,6 +112,13 @@ Future<BuildRequest> buildRequestOf(
   );
 }
 
+/// The warning a build of [request] gets for its ABIs, or null: a bytecode
+/// host of armeabi-v7a is not verified on 32-bit ARM devices.
+String? buildAbiWarning(BuildRequest request) => armeabiV7aBytecodeWarning(
+  request.hostPolicy.fields['strategy'],
+  [for (final abi in request.abis) abi.name],
+);
+
 Future<int> buildCommand(ArgResults args) async {
   RandomAccessFile? lock;
   try {
@@ -197,6 +204,7 @@ Future<int> buildCommand(ArgResults args) async {
         '`flutter_patcher init` first if it names no key) and build again.',
       );
     }
+    if (buildAbiWarning(request) case final warning?) stderr.writeln(warning);
     // build archives a host's first baseline, so a new file store starts here.
     if (baselineUri.scheme == 'file') {
       await rejectLinks(baselineUri.toFilePath());

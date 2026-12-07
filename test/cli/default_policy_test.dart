@@ -103,6 +103,41 @@ void main() {
       expect(bundle.abis, [AndroidAbi.arm64, AndroidAbi.armeabiV7a]);
     });
 
+    test('a bytecode build for armeabi-v7a warns; SO and arm64 alone do '
+        'not', () async {
+      final warned = startsWith(
+        'WARNING: ARMEABI_V7A_BYTECODE: bytecode patches for armeabi-v7a '
+        'hosts are not verified on 32-bit ARM devices',
+      );
+      expect(
+        buildAbiWarning(await request(['--target-platform', 'android-arm'])),
+        warned,
+      );
+      expect(
+        buildAbiWarning(
+          await request(['--target-platform', 'android-arm64,android-arm']),
+        ),
+        warned,
+      );
+      expect(buildAbiWarning(await request([])), isNull);
+      expect(
+        buildAbiWarning(await request(['--target-platform', 'android-arm64'])),
+        isNull,
+      );
+      expect(
+        buildAbiWarning(
+          await request([
+            '--target-platform',
+            'android-arm64,android-arm',
+            '--strategy',
+            'so',
+          ]),
+        ),
+        isNull,
+      );
+      expect(buildAbiWarning(await request([], target: 'ios')), isNull);
+    });
+
     test('other platforms, and any for iOS, are refused', () async {
       await expectLater(request(['--target-platform', 'android-x86']), invalid);
       await expectLater(

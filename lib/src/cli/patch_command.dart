@@ -127,7 +127,14 @@ Future<int> patchCommand(ArgResults args) async {
       requested: requested,
       byFingerprint: fingerprint != null,
     );
-    if (platform == 'android') await checkSlotHosts(slots);
+    if (platform == 'android') {
+      await checkSlotHosts(slots);
+      slotWarnings(
+        slots,
+        whole: requested == null && fingerprint == null,
+        withdraw: withdraw,
+      ).forEach(stderr.writeln);
+    }
     final abis = slots.keys.toList();
     final output = p.absolute(
       args['out'] as String? ??
@@ -199,8 +206,9 @@ Future<int> patchCommand(ArgResults args) async {
           : builtWith(slots.values.single),
       sdk.version,
     );
-    // An Android patch rebuilds (SO) or bundles with the engines of its
-    // hosts' packages; an iOS patch needs none.
+    // An SO patch rebuilds with the engines of its hosts' packages, a
+    // bytecode patch compiles with those of its hosts; an iOS patch needs
+    // none.
     final engines = <AndroidAbi, Map<String, dynamic>>{
       if (platform == 'android')
         for (final abi in engineAbis(slots))
@@ -347,12 +355,46 @@ Future<void> checkSlotHosts(
   }
 }
 
-/// The Android ABIs of every package [slots]' hosts were built in, in
-/// canonical order: the engines their patches use. A package is rebuilt
-/// whole, even when a patch is for some of its hosts only.
+/// What an Android patch of [slots] warns of, as `WARNING: <code>: ...`
+/// lines: a slot's package carrying an ABI that has no slot when the patch
+/// is for every slot found ([whole]), and a bytecode patch of an
+/// armeabi-v7a host (not for a withdrawal, which loads no code).
+List<String> slotWarnings(
+  Map<String, ResolvedRelease> slots, {
+  required bool whole,
+  bool withdraw = false,
+}) {
+  final missing = {
+    if (whole)
+      for (final resolved in slots.values)
+        for (final abi in HostPackage.of(resolved).abis)
+          if (!slots.containsKey(abi.name)) abi.name,
+  };
+  final bytecode = armeabiV7aBytecodeWarning('bytecode', [
+    for (final MapEntry(key: abi, value: resolved) in slots.entries)
+      if (resolved.strategy == 'bytecode') abi,
+  ]);
+  return [
+    if (missing.isNotEmpty)
+      'WARNING: PATCH_PACKAGE_INCOMPLETE: the package of the '
+          '${slots.keys.join(', ')} host${slots.length == 1 ? '' : 's'} also '
+          'carries ${missing.join(', ')}, which has no archived release slot '
+          'here; patching ${slots.keys.join(', ')} only.',
+    if (!withdraw && bytecode != null) bytecode,
+  ];
+}
+
+/// The Android ABIs whose engines a patch of [slots] uses, in canonical
+/// order. An SO patch rebuilds its host's package whole, even when it is
+/// for some of its hosts only, so it needs the engine of every ABI of the
+/// package; a bytecode patch needs only its own ABI's, so this computer
+/// need not have the gen_snapshot of a host it does not patch.
 List<AndroidAbi> engineAbis(Map<String, ResolvedRelease> slots) {
   final used = {
-    for (final resolved in slots.values) ...HostPackage.of(resolved).abis,
+    for (final MapEntry(key: abi, value: resolved) in slots.entries)
+      ...resolved.strategy == 'so'
+          ? HostPackage.of(resolved).abis
+          : [AndroidAbi.of(abi)],
   };
   return [
     for (final abi in AndroidAbi.all)

@@ -187,6 +187,7 @@ void main() {
       String abi, {
       Map<String, dynamic> receipt = const {},
       String? fingerprint,
+      String strategy = 'bytecode',
     }) => ResolvedRelease(
       format: 'release',
       flavor: 'paid',
@@ -197,6 +198,7 @@ void main() {
       releaseRoot: '',
       compile: const {},
       receipt: receipt,
+      release: {'strategy': strategy},
     );
     Future<ResolvedRelease> Function(String) found(List<String> abis) =>
         (abi) async => abis.contains(abi)
@@ -385,19 +387,38 @@ void main() {
         AndroidAbi.arm64,
         AndroidAbi.armeabiV7a,
       ]);
-      // A narrowed patch of a package still rebuilds all of it.
-      final narrowed = slot(
-        'armeabi-v7a',
-        receipt: {
-          ...built(['engine', 'engine-armeabi-v7a', 'tools']),
-          'package_abis': ['arm64-v8a', 'armeabi-v7a'],
-          'host_fingerprints': {'arm64-v8a': 'a' * 64, 'armeabi-v7a': 'b' * 64},
-        },
-      );
+      // A narrowed SO patch of a package still rebuilds all of it.
+      final fat = {
+        ...built(['engine', 'engine-armeabi-v7a', 'tools']),
+        'package_abis': ['arm64-v8a', 'armeabi-v7a'],
+        'host_fingerprints': {'arm64-v8a': 'a' * 64, 'armeabi-v7a': 'b' * 64},
+      };
+      final narrowed = slot('armeabi-v7a', receipt: fat, strategy: 'so');
       expect(engineAbis({'armeabi-v7a': narrowed}), [
         AndroidAbi.arm64,
         AndroidAbi.armeabiV7a,
       ]);
+      expect(
+        engineAbis({
+          'arm64-v8a': slot('arm64-v8a', receipt: fat, strategy: 'so'),
+        }),
+        [AndroidAbi.arm64, AndroidAbi.armeabiV7a],
+      );
+      // A bytecode patch compiles for its own hosts only: patching the
+      // arm64 host of a fat package needs no armeabi-v7a gen_snapshot.
+      expect(engineAbis({'arm64-v8a': slot('arm64-v8a', receipt: fat)}), [
+        AndroidAbi.arm64,
+      ]);
+      expect(engineAbis({'armeabi-v7a': slot('armeabi-v7a', receipt: fat)}), [
+        AndroidAbi.armeabiV7a,
+      ]);
+      expect(
+        engineAbis({
+          'arm64-v8a': slot('arm64-v8a', receipt: fat),
+          'armeabi-v7a': slot('armeabi-v7a', receipt: fat),
+        }),
+        [AndroidAbi.arm64, AndroidAbi.armeabiV7a],
+      );
       expect(
         [for (final r in releasesToSelect({'armeabi-v7a': narrowed})) r.kind],
         unorderedEquals(['engine', 'engine-armeabi-v7a', 'tools']),
@@ -419,6 +440,98 @@ void main() {
         releasesToSelect({'arm64-v8a': arm64}),
         everyElement(isA<ArtifactRelease>()),
       );
+    });
+
+    group('warn', () {
+      final fat = {
+        'package_abis': ['arm64-v8a', 'armeabi-v7a'],
+        'host_fingerprints': {'arm64-v8a': 'a' * 64, 'armeabi-v7a': 'b' * 64},
+      };
+      test('of a package whose other hosts have no slot', () {
+        final arm64 = slot('arm64-v8a', receipt: fat, strategy: 'so');
+        expect(slotWarnings({'arm64-v8a': arm64}, whole: true), [
+          'WARNING: PATCH_PACKAGE_INCOMPLETE: the package of the arm64-v8a '
+              'host also carries armeabi-v7a, which has no archived release '
+              'slot here; patching arm64-v8a only.',
+        ]);
+        expect(
+          slotWarnings(
+            {'arm64-v8a': arm64},
+            whole: true,
+            withdraw: true,
+          ).single,
+          startsWith('WARNING: PATCH_PACKAGE_INCOMPLETE: '),
+        );
+        // Narrowed, or by fingerprint, other hosts are left out on purpose.
+        expect(slotWarnings({'arm64-v8a': arm64}, whole: false), isEmpty);
+        // Every host present, or a host alone.
+        expect(
+          slotWarnings({
+            'arm64-v8a': arm64,
+            'armeabi-v7a': slot('armeabi-v7a', receipt: fat, strategy: 'so'),
+          }, whole: true),
+          isEmpty,
+        );
+        expect(
+          slotWarnings({
+            'arm64-v8a': slot('arm64-v8a', strategy: 'so'),
+          }, whole: true),
+          isEmpty,
+        );
+      });
+      test('of a bytecode patch of an armeabi-v7a host', () {
+        final v7a = armeabiV7aBytecodeWarning('bytecode', ['armeabi-v7a'])!;
+        expect(
+          v7a,
+          'WARNING: ARMEABI_V7A_BYTECODE: bytecode patches for armeabi-v7a '
+          'hosts are not verified on 32-bit ARM devices and crashed after '
+          'loading in emulator tests; SO hosts (--strategy so) are verified '
+          'there.',
+        );
+        expect(
+          slotWarnings({'armeabi-v7a': slot('armeabi-v7a')}, whole: true),
+          [v7a],
+        );
+        expect(
+          slotWarnings({
+            'arm64-v8a': slot('arm64-v8a', receipt: fat),
+            'armeabi-v7a': slot('armeabi-v7a', receipt: fat),
+          }, whole: true),
+          [v7a],
+        );
+        // A withdrawal loads no code.
+        expect(
+          slotWarnings(
+            {'armeabi-v7a': slot('armeabi-v7a')},
+            whole: true,
+            withdraw: true,
+          ),
+          isEmpty,
+        );
+        // arm64-v8a alone, and SO hosts, get none.
+        expect(
+          slotWarnings({'arm64-v8a': slot('arm64-v8a')}, whole: true),
+          isEmpty,
+        );
+        expect(
+          slotWarnings({
+            'armeabi-v7a': slot('armeabi-v7a', strategy: 'so'),
+          }, whole: true),
+          isEmpty,
+        );
+      });
+      test('of a bytecode build for armeabi-v7a', () {
+        expect(
+          armeabiV7aBytecodeWarning('bytecode', ['arm64-v8a', 'armeabi-v7a']),
+          startsWith('WARNING: ARMEABI_V7A_BYTECODE: '),
+        );
+        expect(armeabiV7aBytecodeWarning('bytecode', ['arm64-v8a']), isNull);
+        expect(
+          armeabiV7aBytecodeWarning('so', ['arm64-v8a', 'armeabi-v7a']),
+          isNull,
+        );
+        expect(armeabiV7aBytecodeWarning('bytecode', const []), isNull);
+      });
     });
   });
 

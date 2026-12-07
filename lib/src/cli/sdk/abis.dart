@@ -129,3 +129,12 @@ void checkEnginesCompatible(Map<AndroidAbi, Map<String, dynamic>> manifests) {
     );
   }
 }
+
+/// The warning (`WARNING: <code>: <message>`) a bytecode host or patch of
+/// armeabi-v7a gets, or null: only SO hosts are verified on 32-bit ARM.
+String? armeabiV7aBytecodeWarning(String? strategy, Iterable<String> abis) =>
+    strategy == 'bytecode' && abis.contains(AndroidAbi.armeabiV7a.name)
+    ? 'WARNING: ARMEABI_V7A_BYTECODE: bytecode patches for armeabi-v7a hosts '
+          'are not verified on 32-bit ARM devices and crashed after loading '
+          'in emulator tests; SO hosts (--strategy so) are verified there.'
+    : null;
