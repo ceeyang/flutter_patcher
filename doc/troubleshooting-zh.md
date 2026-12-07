@@ -95,6 +95,7 @@
 |---|---|
 | `This host was built with flutter_patcher 1.0; …` | 用 flutter_patcher 1.0.0+1 为该宿主生成、发布和撤回补丁；见[从 1.0 升级](upgrading-zh.md) |
 | `SDK differs from baseline`，或 `SDK or engine build differs from the release` | 补丁必须用构建该版本的 Flutter 生成。切换到那个版本，或传 `--flutter-sdk <path>` |
+| `The hosts of arm64-v8a and armeabi-v7a were built with different … releases; patch each alone with --target-platform.` | 多架构的 `patch` 要求各架构的宿主用同一个引擎发布构建。分别给每个架构打补丁：先 `patch android --target-platform android-arm64`，再 `--target-platform android-arm`；或用同一次引擎构建重新构建宿主 |
 | 以 `rebuild host` 结尾，或以 `Rebuild this bytecode host` 开头 | 宿主缺少当前版本需要的记录。构建并发布新的宿主 |
 | 来自 `publish`：`… is not a patch output of this flutter_patcher; patch again.` | `--patch` 指向的目录是 flutter_patcher 1.0 写出的。重新运行 `patch` |
 

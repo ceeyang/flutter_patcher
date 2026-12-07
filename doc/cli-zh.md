@@ -116,10 +116,10 @@ dart run flutter_patcher build android --android-project-arg=store=play
 | `app` | 要提交到商店的 APK、App Bundle 或 IPA 的路径 |
 | `application_id`、`version_code`、`strategy` | 宿主的身份 |
 | `signed` | 宿主只接受用项目补丁密钥签名的文件时为 `true` |
-| `fingerprint` | 这个宿主构建的指纹 |
+| `fingerprint` | 这个宿主构建的指纹。含多个架构时没有此字段，见下 |
 | `report` | `build.json` 的路径 |
 
-含多个架构时，报告和 stdout 中还有 `abis`（构建的架构，顺序为 `arm64-v8a`、`armeabi-v7a`）和 `hosts`（每个架构各自的报告，含它的 `fingerprint`）。只构建 `android-arm64` 时，输出与以前完全一致。
+含多个架构时，stdout 用 `abis`（构建的架构，顺序为 `arm64-v8a`、`armeabi-v7a`）和 `fingerprints`（以架构为键、值为指纹的对象）代替 `fingerprint`；`build.json` 中则有 `abis`、`host_fingerprints` 和 `hosts`（每个架构各自的报告）。只构建 `android-arm64` 时，输出与以前完全一致。
 
 **警告**：输出到 stderr，构建照常完成。
 
@@ -241,6 +241,7 @@ dart run flutter_patcher patch android --dart-define=API_URL=https://api2.exampl
 | 代码 | 出现条件 | 消除方法 |
 |---|---|---|
 | `BASELINE_NOT_FOUND` | 这个 flavor 和构建号没有基线 | 传入线上版本的 `--version-code` 和 `--flavor`，并让 `baseline_store` 指向 `build` 使用的存储 |
+| `PATCH_CONFIG_INVALID` | `--target-platform` 无效（不是 `android-arm64` 或 `android-arm`），或在 `patch ios` 上使用它（iOS 宿主是 `ios-arm64`） | 改正或去掉该选项 |
 | `PATCH_NO_CHANGES` | 与基线相比没有任何改动 | 保存你的修改；确认目标版本 |
 | `PATCH_NATIVE_CHANGE` 等拒绝改动的错误码 | 补丁无法携带这处改动；见[能更新什么](architecture-zh.md#能更新什么) | 还原这部分改动，或发布商店版本 |
 | `PATCH_DEFINE_UNREAD` | 没有 Dart 源码读取传入的编译期变量 | 检查变量名 |

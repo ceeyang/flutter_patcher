@@ -95,6 +95,7 @@ If the baseline was deleted, that build can no longer be patched: ship a new sto
 |---|---|
 | `This host was built with flutter_patcher 1.0; …` | Patch, publish and withdraw for that host with flutter_patcher 1.0.0+1; see [Upgrading from 1.0](upgrading.md) |
 | `SDK differs from baseline`, or `SDK or engine build differs from the release` | A patch is built with the Flutter version that built its release. Switch to it, or pass `--flutter-sdk <path>` |
+| `The hosts of arm64-v8a and armeabi-v7a were built with different … releases; patch each alone with --target-platform.` | A multi-ABI `patch` needs both ABIs' hosts built with the same engine release. Patch each ABI alone, `patch android --target-platform android-arm64` and then `--target-platform android-arm`, or rebuild the hosts with one engine build |
 | A message that ends in `rebuild host`, or starts with `Rebuild this bytecode host` | The host lacks records this version needs. Build and ship a new host |
 | From `publish`: `… is not a patch output of this flutter_patcher; patch again.` | The `--patch` directory was written by flutter_patcher 1.0. Run `patch` again |
 

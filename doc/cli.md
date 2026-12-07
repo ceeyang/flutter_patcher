@@ -116,10 +116,10 @@ The `armeabi-v7a` engine is a separate release (`engine-armeabi-v7a`) that must 
 | `app` | Path of the APK, App Bundle or IPA to submit to the store |
 | `application_id`, `version_code`, `strategy` | The host's identity |
 | `signed` | `true` when the host accepts only files signed with the project's patch key |
-| `fingerprint` | The fingerprint of this host build |
+| `fingerprint` | The fingerprint of this host build. With several ABIs: not present; see below |
 | `report` | Path of `build.json` |
 
-With several ABIs, the report and the stdout line also hold `abis` (the ABIs built, in the order `arm64-v8a`, `armeabi-v7a`) and `hosts` (each ABI's own report, with its `fingerprint`). A build for `android-arm64` only prints exactly what it did before.
+With several ABIs, stdout holds `abis` (the ABIs built, in the order `arm64-v8a`, `armeabi-v7a`) and `fingerprints` (an object from each ABI to its fingerprint) instead of `fingerprint`. `build.json` then holds `abis`, `host_fingerprints` and `hosts` (each ABI's own report). A build for `android-arm64` only prints exactly what it did before.
 
 **Warnings**: printed on stderr; the build completes as usual.
 
@@ -240,6 +240,7 @@ The output directory holds the patch file (named as in [Patch files](#patch-file
 | Code | When | Fix |
 |---|---|---|
 | `BASELINE_NOT_FOUND` | No baseline for this flavor and build number | Pass the live release's `--version-code` and `--flavor`, and point `baseline_store` at the store `build` used |
+| `PATCH_CONFIG_INVALID` | An invalid `--target-platform` (not `android-arm64` or `android-arm`), or `--target-platform` on `patch ios`, whose host is `ios-arm64` | Correct or drop the option |
 | `PATCH_NO_CHANGES` | Nothing differs from the baseline | Save your edits; check the release you target |
 | `PATCH_NATIVE_CHANGE` and other rejected changes | The change cannot be carried by a patch; see [What can be patched](architecture.md#what-can-be-patched) | Revert that part, or ship a store release |
 | `PATCH_DEFINE_UNREAD` | No Dart source reads a define you passed | Check its name |
