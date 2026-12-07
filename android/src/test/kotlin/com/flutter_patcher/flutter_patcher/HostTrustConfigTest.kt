@@ -71,4 +71,17 @@ class HostTrustConfigTest {
         assertFailsWith<Exception> { HostTrustConfig.parse(trust(fingerprint = "AB".repeat(32))) }
         assertFailsWith<Exception> { HostTrustConfig.parse(trust(url = "ftp://example.com")) }
     }
+
+    @Test fun aV7aHostIsAcceptedAndOtherAbisAreNot() {
+        assertEquals("armeabi-v7a", HostTrustConfig.parse(trust(fields + ("abi" to "armeabi-v7a"))).scope["abi"])
+        assertFailsWith<Exception> { HostTrustConfig.parse(trust(fields + ("abi" to "x86_64"))) }
+    }
+
+    @Test fun theProcessAbiAndItsTrustAsset() {
+        assertEquals("arm64-v8a", HostTrustConfig.processAbi(true))
+        assertEquals("armeabi-v7a", HostTrustConfig.processAbi(false))
+        assertEquals(setOf("arm64-v8a", "armeabi-v7a"), HostTrustConfig.abis)
+        assertEquals("assets/flutter_patcher/host-trust.json", HostTrustConfig.assetFor("arm64-v8a"))
+        assertEquals("assets/flutter_patcher/host-trust-armeabi-v7a.json", HostTrustConfig.assetFor("armeabi-v7a"))
+    }
 }

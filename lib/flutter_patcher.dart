@@ -420,8 +420,9 @@ class FlutterPatcher {
     }
   }
 
-  /// Current device ABI (`arm64-v8a`, `ios-arm64`). Useful when your backend
-  /// routes patches per ABI.
+  /// ABI of the running app process (`arm64-v8a`, `armeabi-v7a`, `ios-arm64`),
+  /// i.e. the ABI of the patch file this app needs; not the device's preferred
+  /// ABI. Useful when your backend routes patches per ABI.
   static Future<String> get deviceAbi async {
     if (_unsupportedGuard('deviceAbi')) return '';
     try {

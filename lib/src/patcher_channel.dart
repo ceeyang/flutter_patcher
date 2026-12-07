@@ -59,7 +59,7 @@ class PatcherChannel {
     return v;
   }
 
-  /// 当前设备首选 ABI，供服务端按 ABI 分发补丁。
+  /// 当前进程的 ABI（arm64-v8a / armeabi-v7a），即本应用所需补丁文件的 ABI，供服务端按 ABI 分发补丁。
   static Future<String?> deviceAbi() async {
     return channel.invokeMethod<String>('deviceAbi');
   }

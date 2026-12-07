@@ -34,7 +34,7 @@ import io.flutter.plugin.common.MethodChannel.Result
  * - currentVersion() -> String?
  * - lastBootDiagnostic() -> Map? — 上次冷启动补丁加载诊断（见 BootDiagnosticStore）
  * - appVersionCode() -> Long — 当前宿主 APK versionCode
- * - deviceAbi() -> String — 当前设备首选 ABI，用于服务端按 ABI 分发补丁
+ * - deviceAbi() -> String — 当前进程的 ABI（arm64-v8a / armeabi-v7a），即本应用所需补丁文件的 ABI
  * - blacklist() -> List<Map> — 已知"装上就出事"的补丁本地黑名单
  * - clearBlacklist() — 清空黑名单（仅调试 / 显式恢复用）
  */
@@ -142,7 +142,7 @@ class FlutterPatcherPlugin :
             "currentVersion" -> hostCall(result) { host?.currentVersion() }
             "lastBootDiagnostic" -> handleLastBootDiagnostic(result)
             "appVersionCode" -> result.success(PatcherConfig.currentVersionCode(appContext))
-            "deviceAbi" -> result.success(Build.SUPPORTED_ABIS.firstOrNull().orEmpty())
+            "deviceAbi" -> result.success(HostTrustConfig.processAbi())
             "blacklist" -> hostCall(result) { host?.blacklist() ?: emptyList<Map<String, Any?>>() }
             "clearBlacklist" -> hostCall(result) { host?.clearBlacklist(); null }
             else -> result.notImplemented()

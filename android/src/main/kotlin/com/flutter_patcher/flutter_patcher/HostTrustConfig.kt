@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import android.os.Process
 import java.util.Base64
 import java.util.zip.ZipFile
 import org.json.JSONObject
@@ -20,11 +21,20 @@ internal class HostTrustConfig internal constructor(val scope: Map<String, Strin
 
     companion object {
         const val ASSET = "assets/flutter_patcher/host-trust.json"
+        val abis = setOf("arm64-v8a", "armeabi-v7a")
+
+        /** The ABI of this process's native code (not the device's preferred ABI): which host and patch it needs. */
+        fun processAbi(is64Bit: Boolean = Process.is64Bit()): String = if (is64Bit) "arm64-v8a" else "armeabi-v7a"
+
+        fun assetFor(abi: String): String =
+            if (abi == "arm64-v8a") ASSET else "assets/flutter_patcher/host-trust-$abi.json"
+
         val scopeKeys = setOf("application_id", "channel", "flavor", "version_code", "abi", "fingerprint", "strategy")
         private val policyKeys = scopeKeys - "fingerprint" + setOf("schema", "fptc_key")
 
         fun load(context: Context): HostTrustConfig? = ZipFile(context.applicationInfo.sourceDir).use { apk ->
-            val entry = apk.getEntry(ASSET) ?: return@use null
+            val abi = processAbi()
+            val entry = apk.getEntry(assetFor(abi)) ?: return@use null
             // Fail closed: a patchable host below API 28 runs its original app.
             check(Build.VERSION.SDK_INT >= 28) { "Patchable host requires Android API 28+" }
             require(entry.size in 1..24000) { "Host policy size" }
@@ -32,7 +42,7 @@ internal class HostTrustConfig internal constructor(val scope: Map<String, Strin
                 .toString(Charsets.UTF_8))
             require(host.scope["application_id"] == context.packageName &&
                 host.scope["version_code"] == PatcherConfig.currentVersionCode(context).toString() &&
-                Build.SUPPORTED_ABIS.firstOrNull() == host.scope["abi"]) { "Host policy target" }
+                abi == host.scope["abi"]) { "Host policy target" }
             host
         }
 
@@ -57,7 +67,7 @@ internal class HostTrustConfig internal constructor(val scope: Map<String, Strin
             require(matches("channel", "[A-Za-z0-9_]{1,64}") && matches("flavor", "[A-Za-z0-9_]{1,64}")) { "Channel/flavor" }
             require(matches("version_code", "[1-9][0-9]{0,9}") &&
                 scope.getValue("version_code").toLong() <= 2100000000) { "Version code" }
-            require(scope["abi"] == "arm64-v8a" && scope["strategy"] in setOf("bytecode", "so")) { "ABI/strategy" }
+            require(scope["abi"] in abis && scope["strategy"] in setOf("bytecode", "so")) { "ABI/strategy" }
             val key = policy.getValue("fptc_key").takeIf { it != "-" }?.let {
                 Base64.getDecoder().decode(it).also { bytes ->
                     require(bytes.size == 32 && Base64.getEncoder().encodeToString(bytes) == it) { "Host key encoding" }
