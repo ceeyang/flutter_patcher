@@ -19,13 +19,13 @@
 - `publish --patch <dir>` 发布每个架构的子目录：先检查全部，通过后才写入，只询问一次；`status` 可能是 `mixed`。
 - `doctor` 新增检查项 `engine_armeabi_v7a`：所选 Flutter 版本没有该发布时为 `not_run`，检查失败时为 `warning`。
 - 宿主只保留你要求的架构的原生代码；包里含其他架构时仍以 `BUILD_APK_INVALID` 失败。
-- 两种策略都在 32 位 ARM 设备上验证过。`armeabi-v7a` 引擎包含对 Dart VM ARM32 解释器调用桩的修复。
+- 已在 64 位 ARM 手机上以 32 位 App 进程验证（用 `adb install --abi armeabi-v7a` 安装）：字节码补丁和 SO 补丁都能下载、安装，并在冷启动后运行；崩溃保护能回滚崩溃的补丁。`armeabi-v7a` 引擎包含对 Dart VM ARM32 解释器调用桩的修复。
 - 字节码补丁只需要它所补架构的引擎发布和 `gen_snapshot`。SO 补丁要重新构建整个包，所以需要包中每个架构的。
 - 不带 `--target-platform` 的 `patch android` 发现宿主所在的包中有架构没有基线时，给出 `WARNING: PATCH_PACKAGE_INCOMPLETE`，并为找到的宿主生成补丁。
 - `doctor --apk` 检查 APK 或 App Bundle 中每个架构的引擎。
 - 制品索引把 `armeabi-v7a` 引擎列在 `current_abis` 下，flutter_patcher 1.1.3 及更早版本会忽略它，因此它们的 `build` 和 `doctor` 照常工作。本版本不认识的发布类型会被跳过。
 
-文档：[build](doc/cli-zh.md#build)
+文档：[Android 32 位与 64 位](doc/android-abis-zh.md)、[build](doc/cli-zh.md#build)
 
 ### `deviceAbi` 返回 App 进程的 ABI
 

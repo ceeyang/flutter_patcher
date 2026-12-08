@@ -94,7 +94,7 @@ dart run flutter_patcher build android     # an APK
 dart run flutter_patcher build appbundle   # an App Bundle, for Google Play
 ```
 
-Submit `app-release.apk` or `app-release.aab` from the output directory to the store. `build ios` makes `app-release.ipa` on an Apple Silicon Mac.
+Submit `app-release.apk` or `app-release.aab` from the output directory to the store. `build ios` makes `app-release.ipa` on an Apple Silicon Mac. The package carries `arm64-v8a` code; to reach 32-bit phones too, add `--target-platform android-arm64,android-arm`, as described in [Android 32-bit and 64-bit](android-abis.md).
 
 **Check**: `build` prints `"status":"build_archived"` and neither the `BASELINE_STORE_LOCAL` nor the `UNSIGNED` warning.
 
@@ -109,7 +109,7 @@ Submit `app-release.apk` or `app-release.aab` from the output directory to the s
 
    `file` in the output is the path of the patch file. It is signed when the app is signed.
 
-3. Upload that file under its own name to `<url>`, or hand it to your custom delivery.
+3. Upload that file under its own name to `<url>`, or hand it to your custom delivery. A package with both ABIs has one file per ABI, in `patches.<abi>.file` of the output: upload each of them.
 
 **Check**: `curl -sI <url>/<fileName>` returns `200`. An app of this build installs the patch at its next check and runs it from the next cold start; `FlutterPatcher.currentVersion` then returns the file's `seq`.
 

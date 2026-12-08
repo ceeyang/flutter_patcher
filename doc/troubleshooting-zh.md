@@ -253,7 +253,7 @@ WARNING: BASELINE_STORE_LOCAL: this host's baseline is kept only in …; every p
 
 **修复**：按顺序检查：
 
-1. 文件名：把 `(await FlutterPatcher.patchTarget).fileName` 与你提供的文件名对比，把 `url` 与文件所在的地址对比。调用中没有 `url` 时，App 使用构建时 `flutter_patcher.yaml` 中的 `url`，所以修改后要重新构建。
+1. 文件名：把 `(await FlutterPatcher.patchTarget).fileName` 与你提供的文件名对比，把 `url` 与文件所在的地址对比。调用中没有 `url` 时，App 使用构建时 `flutter_patcher.yaml` 中的 `url`，所以修改后要重新构建。以 32 位进程运行的 App 请求 `armeabi-v7a` 的文件，例如 `7-armeabi-v7a.fptc`，即使装在 64 位手机上也是如此，见[设备运行哪个宿主](android-abis-zh.md#设备运行哪个宿主)。
 2. 上传：存储为 `file://` 时，`publish` 只写入本机。每次 `publish` 之后，把文件上传到 `<url>/<fileName>`。
 3. 序号：文件的序号必须大于 `patchTarget.acceptedSeq`。重新上传的旧文件不满足这一点；重新运行 `patch` 或 `publish`。
 4. 构建：文件必须属于已安装的构建（`patchTarget.versionCode`、`flavor`、`channel`、`abi`、`fingerprint`）。用户升级 App 之后，为新的构建生成补丁。

@@ -94,7 +94,7 @@ dart run flutter_patcher build android     # APK
 dart run flutter_patcher build appbundle   # App Bundle，用于 Google Play
 ```
 
-把输出目录中的 `app-release.apk` 或 `app-release.aab` 提交到商店。`build ios` 在 Apple Silicon Mac 上生成 `app-release.ipa`。
+把输出目录中的 `app-release.apk` 或 `app-release.aab` 提交到商店。`build ios` 在 Apple Silicon Mac 上生成 `app-release.ipa`。安装包含 `arm64-v8a` 的代码；要同时覆盖 32 位手机，加 `--target-platform android-arm64,android-arm`，见 [Android 32 位与 64 位](android-abis-zh.md)。
 
 **验证**：`build` 输出 `"status":"build_archived"`，并且不再出现 `BASELINE_STORE_LOCAL` 和 `UNSIGNED` 两条警告。
 
@@ -109,7 +109,7 @@ dart run flutter_patcher build appbundle   # App Bundle，用于 Google Play
 
    输出中的 `file` 是补丁文件的路径。App 是签名的，文件就是签名的。
 
-3. 以原文件名把这个文件上传到 `<url>`，或交给你的自定义下发。
+3. 以原文件名把这个文件上传到 `<url>`，或交给你的自定义下发。含两种架构的包每个架构有一个文件，在输出的 `patches.<abi>.file` 中，每个都要上传。
 
 **验证**：`curl -sI <url>/<fileName>` 返回 `200`。该构建的 App 在下次检查时安装补丁，从下次冷启动开始运行它；之后 `FlutterPatcher.currentVersion` 返回该文件的 `seq`。
 

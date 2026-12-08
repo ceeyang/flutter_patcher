@@ -253,7 +253,7 @@ WARNING: BASELINE_STORE_LOCAL: this host's baseline is kept only in …; every p
 
 **Fix**: check in order:
 
-1. The name: compare `(await FlutterPatcher.patchTarget).fileName` with the file you serve, and `url` with where it is served. Without `url` in the call, the app uses `url` from `flutter_patcher.yaml` at build time, so rebuild after changing it.
+1. The name: compare `(await FlutterPatcher.patchTarget).fileName` with the file you serve, and `url` with where it is served. Without `url` in the call, the app uses `url` from `flutter_patcher.yaml` at build time, so rebuild after changing it. An app running as a 32-bit process asks for the `armeabi-v7a` file, such as `7-armeabi-v7a.fptc`, even on a 64-bit phone; see [Which host a device runs](android-abis.md#which-host-a-device-runs).
 2. The upload: with a `file://` store, `publish` writes only to this computer. Upload the file to `<url>/<fileName>` after each `publish`.
 3. The sequence: the file must be numbered above `patchTarget.acceptedSeq`. An old file uploaded again is not; run `patch` or `publish` again.
 4. The build: the file must be for the installed build (`patchTarget.versionCode`, `flavor`, `channel`, `abi`, `fingerprint`). After users update the app, make a patch for the new build.

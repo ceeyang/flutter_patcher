@@ -81,7 +81,7 @@ dart run flutter_patcher build android --android-project-arg=store=play
 
 **32 位 ARM**：`--target-platform android-arm` 构建 `armeabi-v7a` 宿主，`--target-platform android-arm64,android-arm` 构建同时含两种架构的一个包。每种架构各是一个宿主，有各自的宿主策略（`abi`）、指纹、基线和补丁文件，见[补丁文件](#补丁文件)。设备运行的是它的 App 进程所属架构的宿主：64 位进程用 `arm64-v8a` 宿主，32 位进程用 `armeabi-v7a` 宿主。所以只含 `armeabi-v7a` 的 APK 装在 64 位手机上，以 32 位运行，用的是 `armeabi-v7a` 宿主。
 
-两种策略都在 32 位 ARM 设备上验证过。
+字节码补丁、SO 补丁和崩溃保护已在 64 位 ARM 手机上的 32 位 App 进程中验证过。该带哪些架构、设备如何选择宿主、如何测试 32 位版本，见 [Android 32 位与 64 位](android-abis-zh.md)。
 
 `armeabi-v7a` 引擎是单独的发布（`engine-armeabi-v7a`），需要为你的 Flutter 版本发布过才行。没有时，`build` 在动用 Gradle 之前就以 `ENGINE_ARTIFACT_MISSING` 失败。一次构建需要多个引擎发布时，它们必须出自同一次引擎构建，否则以 `ENGINE_MANIFEST_INVALID` 失败。本机还需要各个发布中适用于本机操作系统的 `gen_snapshot`，而某个发布可能没有（`Engine release has no gen_snapshot for host ...`）。
 
@@ -232,7 +232,7 @@ dart run flutter_patcher patch android --dart-define=API_URL=https://api2.exampl
 | `changed`、`warnings` | 仅补丁：改动了什么，以及需要留意什么 |
 | `defines` | 仅当补丁修改或新增了编译期变量：`changed` 和 `added` 列出变量名 |
 
-**多个架构**：宿主有多个架构时，每个架构在 `<out>/<abi>/` 下各有一份完整的输出（`patch.json`、补丁文件和 `patch.draft`）；stdout 输出一行 JSON，`status` 为 `patches_created`（加 `--withdraw` 时为 `withdrawals_created`），并含 `output` 和 `patches`，后者以架构为键，值是上表的字段。只有一个架构时沿用上面的布局。`so` 宿主每次运行只重新构建一次整个包，并从中读取各架构的 `libapp.so`，所以为含多个架构的包做 SO 补丁时，即使用了 `--target-platform`，也需要每个架构的引擎发布及其适用于本机的 `gen_snapshot`。字节码补丁只需要它所补的那些架构的。任何一个架构失败，命令就失败。
+**多个架构**：宿主有多个架构时，每个架构在 `<out>/<abi>/` 下各有一份完整的输出（`patch.json`、补丁文件和 `patch.draft`）；stdout 输出一行 JSON，`status` 为 `patches_created`（加 `--withdraw` 时为 `withdrawals_created`），并含 `output` 和 `patches`，后者以架构为键，值是上表的字段。只有一个架构时沿用上面的布局。`so` 宿主每次运行只重新构建一次整个包，并从中读取各架构的 `libapp.so`，所以为含多个架构的包做 SO 补丁时，即使用了 `--target-platform`，也需要每个架构的引擎发布及其适用于本机的 `gen_snapshot`。字节码补丁只需要它所补的那些架构的。任何一个架构失败，命令就失败。各架构文件的下发见 [Android 32 位与 64 位](android-abis-zh.md#下发各架构的文件)。
 
 > **注意**：签名宿主在本机没有私钥时，`patch` 仍以 `0` 退出，只是 `"file":null`。脚本中要检查 `file`，或在 CI 中设置 `FLUTTER_PATCHER_KEYS`。
 

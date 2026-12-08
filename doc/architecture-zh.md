@@ -38,11 +38,11 @@
 |---|---|
 | `application_id`、`version_code` | 包名（iOS 为 bundle id）与构建号 |
 | `flavor`、`channel` | 默认为 `default` 与 `production` |
-| `abi` | `arm64-v8a`、`armeabi-v7a` 或 `ios-arm64`。为两种架构构建的 Android 包，每种架构各是一个宿主，各有一份策略 |
+| `abi` | `arm64-v8a`、`armeabi-v7a` 或 `ios-arm64`。为两种架构构建的 Android 包，每种架构各是一个宿主，各有一份策略，见 [Android 32 位与 64 位](android-abis-zh.md) |
 | `strategy` | `bytecode` 或 `so` |
 | `fptc_key` | 补丁公钥；不签名宿主为 `-` |
 
-`build` 把宿主策略连同编译指纹写入安装包（APK 中的 `assets/flutter_patcher/host-trust.json`，iOS 为 Info.plist）。设备依据宿主策略判断每个补丁文件。宿主策略是已发布安装包的一部分，所以宿主始终保持构建时的签名方式和公钥，之后新增的密钥只对此后构建的宿主生效。
+`build` 把宿主策略连同编译指纹写入安装包（APK 中的 `assets/flutter_patcher/host-trust.json`，`armeabi-v7a` 宿主为 `assets/flutter_patcher/host-trust-armeabi-v7a.json`，iOS 为 Info.plist）。设备依据宿主策略判断每个补丁文件。宿主策略是已发布安装包的一部分，所以宿主始终保持构建时的签名方式和公钥，之后新增的密钥只对此后构建的宿主生效。
 
 在 Android 上，宿主在 Android 9（API 28）及以上版本、App 的主进程中加载补丁。更早的版本按原安装包运行，因为宿主在那里拒绝加载补丁。
 

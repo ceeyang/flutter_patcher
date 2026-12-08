@@ -84,7 +84,7 @@ Yes. Only `build ios` needs an Apple Silicon Mac; `patch ios` runs on any suppor
 
 ### Are x86 emulators or 32-bit Android devices supported?
 
-32-bit ARM yes, x86 no. Build with `--target-platform android-arm` for an `armeabi-v7a` host, or `--target-platform android-arm64,android-arm` for one package with both; each ABI is a host of its own, with its own baseline and patch file. This needs the `armeabi-v7a` engine published for your Flutter version; see [build](cli.md#build). A 32-bit-only APK on a 64-bit phone runs as 32-bit and uses the `armeabi-v7a` host. Both strategies are verified on 32-bit ARM devices. x86 and x86_64 devices and emulators are not supported: use an arm64 emulator image.
+32-bit ARM yes, x86 no. Build with `--target-platform android-arm` for an `armeabi-v7a` host, or `--target-platform android-arm64,android-arm` for one package with both; each ABI is a host of its own, with its own baseline and patch file. This needs the `armeabi-v7a` engine published for your Flutter version, which `doctor` checks as `engine_armeabi_v7a`. A 32-bit-only APK on a 64-bit phone runs as 32-bit and uses the `armeabi-v7a` host. Bytecode and SO patches, and crash protection, are verified in a 32-bit app process on a 64-bit ARM phone. x86 and x86_64 devices and emulators are not supported: use an arm64 emulator image. See [Android 32-bit and 64-bit](android-abis.md).
 
 ### Does a Windows checkout change what `patch` compares?
 

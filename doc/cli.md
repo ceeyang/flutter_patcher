@@ -81,7 +81,7 @@ dart run flutter_patcher build android --android-project-arg=store=play
 
 **32-bit ARM**: `--target-platform android-arm` builds an `armeabi-v7a` host, and `--target-platform android-arm64,android-arm` one package with both. Each ABI is a host of its own, with its own host policy (`abi`), fingerprint, baseline and patch file; see [Patch files](#patch-files). A device runs the host of the ABI its app process runs as: a 64-bit process uses the `arm64-v8a` host and a 32-bit one the `armeabi-v7a` host. So an APK with `armeabi-v7a` only, installed on a 64-bit phone, runs as 32-bit and uses the `armeabi-v7a` host.
 
-Both strategies are verified on 32-bit ARM devices.
+Bytecode and SO patches, and crash protection, are verified in a 32-bit app process on a 64-bit ARM phone. Which ABIs to ship, how devices pick their host and how to test a 32-bit build are in [Android 32-bit and 64-bit](android-abis.md).
 
 The `armeabi-v7a` engine is a separate release (`engine-armeabi-v7a`) that must be published for your Flutter version. Without it, `build` fails with `ENGINE_ARTIFACT_MISSING` before any Gradle work. When one build needs several engine releases, they must come from the same engine build, or it fails with `ENGINE_MANIFEST_INVALID`. This computer also needs each release's `gen_snapshot` for its operating system, and a release can lack one (`Engine release has no gen_snapshot for host ...`).
 
@@ -231,7 +231,7 @@ The output directory holds the patch file (named as in [Patch files](#patch-file
 | `changed`, `warnings` | For a patch only: what changed, and what to review |
 | `defines` | Only when the patch changes or adds defines: their names, in `changed` and `added` |
 
-**Several ABIs**: when the host has more than one ABI, each gets a complete output of its own in `<out>/<abi>/` (`patch.json`, the patch file and `patch.draft`), and stdout holds one JSON line with `status` `patches_created` (`withdrawals_created` with `--withdraw`), `output`, and `patches`, an object from each ABI to the fields above. One ABI keeps the layout above. A `so` host rebuilds its whole package once per run and reads every ABI's `libapp.so` from it, so an SO patch of a package of several ABIs needs every ABI's engine release, and its `gen_snapshot` for this computer, even with `--target-platform`. A bytecode patch needs only those of the ABIs it patches. If one ABI fails, the command fails.
+**Several ABIs**: when the host has more than one ABI, each gets a complete output of its own in `<out>/<abi>/` (`patch.json`, the patch file and `patch.draft`), and stdout holds one JSON line with `status` `patches_created` (`withdrawals_created` with `--withdraw`), `output`, and `patches`, an object from each ABI to the fields above. One ABI keeps the layout above. A `so` host rebuilds its whole package once per run and reads every ABI's `libapp.so` from it, so an SO patch of a package of several ABIs needs every ABI's engine release, and its `gen_snapshot` for this computer, even with `--target-platform`. A bytecode patch needs only those of the ABIs it patches. If one ABI fails, the command fails. Delivering each ABI's file is in [Android 32-bit and 64-bit](android-abis.md#deliver-each-abis-file).
 
 > **Note**: for a signed host on a machine without its private key, `patch` still exits with `0`, with `"file":null`. Check `file` in scripts, or set `FLUTTER_PATCHER_KEYS` in CI.
 

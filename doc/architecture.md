@@ -38,11 +38,11 @@ Patches install only on apps built with `flutter_patcher build`, called **hosts*
 |---|---|
 | `application_id`, `version_code` | Application id (iOS bundle id) and build number |
 | `flavor`, `channel` | Default `default` and `production` |
-| `abi` | `arm64-v8a`, `armeabi-v7a` or `ios-arm64`. An Android package built for both ABIs has one host, with one policy, per ABI |
+| `abi` | `arm64-v8a`, `armeabi-v7a` or `ios-arm64`. An Android package built for both ABIs has one host, with one policy, per ABI; see [Android 32-bit and 64-bit](android-abis.md) |
 | `strategy` | `bytecode` or `so` |
 | `fptc_key` | The patch public key, or `-` for an unsigned host |
 
-`build` writes the policy, together with the compile fingerprint, into the app package (`assets/flutter_patcher/host-trust.json` in the APK, or Info.plist on iOS). The device judges every patch file by this policy. Because the policy is part of the released package, a host keeps the signing mode and key it was built with, so a key added later applies only to hosts built after it.
+`build` writes the policy, together with the compile fingerprint, into the app package (`assets/flutter_patcher/host-trust.json` in the APK, `assets/flutter_patcher/host-trust-armeabi-v7a.json` for an `armeabi-v7a` host, or Info.plist on iOS). The device judges every patch file by this policy. Because the policy is part of the released package, a host keeps the signing mode and key it was built with, so a key added later applies only to hosts built after it.
 
 On Android, a host applies patches on Android 9 (API 28) and later, in the app's main process. On older versions the app runs as built, because the host refuses to load patches there.
 

@@ -27,9 +27,9 @@ Changes to native code or to the Flutter version still need a store release.
 
 | For | You need |
 |---|---|
-| Android devices | Android 9 (API 28) or later, `arm64-v8a`, or `armeabi-v7a` with `--target-platform android-arm`. On Android 7 and 8 the app runs as built, without patches |
+| Android devices | Android 9 (API 28) or later, `arm64-v8a`, or `armeabi-v7a` with `--target-platform android-arm`; see [Android 32-bit and 64-bit](doc/android-abis.md). On Android 7 and 8 the app runs as built, without patches |
 | iOS devices | iOS 13 or later |
-| `build android` | Linux x64, Windows x64 or an Apple Silicon Mac |
+| `build android` | Linux x64, Windows x64 or an Apple Silicon Mac. An `armeabi-v7a` host may need Linux or macOS while its engine release has no Windows `gen_snapshot`; see [Engines and computers](doc/android-abis.md#engines-and-computers) |
 | `build ios` | An Apple Silicon Mac with Xcode |
 | `patch android`, `patch ios` | Any of the computers above |
 
@@ -113,6 +113,7 @@ The steps are in the [Production Deployment Guide](doc/production-playbook.md).
 | [API Reference](doc/api-reference.md) | The Dart API the app calls |
 | [Production Deployment Guide](doc/production-playbook.md) | Hosting patch files, keeping baselines, signing, rolling back, upgrading from 1.0 |
 | [Advanced Operations](doc/advanced.md) | KMS signing, keys in CI, stopping signing, custom host policy, S3, delivery from your own server |
+| [Android 32-bit and 64-bit](doc/android-abis.md) | Which ABIs to ship; building, patching and delivering `arm64-v8a` and `armeabi-v7a` hosts; testing a 32-bit build |
 | [Upgrading from 1.0](doc/upgrading.md) | Keep patching apps shipped with 1.0.0 |
 | [Crash Protection](doc/crash-protection.md) | What happens when a patch fails at startup; boot diagnostics |
 | [Troubleshooting](doc/troubleshooting.md) | Every error code and warning, with fixes |

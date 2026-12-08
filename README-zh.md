@@ -27,9 +27,9 @@ flutter_patcher 是一个带命令行工具的 Flutter 插件：
 
 | 用途 | 需要 |
 |---|---|
-| Android 设备 | Android 9（API 28）或更新版本，`arm64-v8a`；`armeabi-v7a` 需加 `--target-platform android-arm` |
+| Android 设备 | Android 9（API 28）或更新版本，`arm64-v8a`；`armeabi-v7a` 需加 `--target-platform android-arm`，见 [Android 32 位与 64 位](doc/android-abis-zh.md)。在 Android 7 和 8 上，App 按原安装包运行，不加载补丁 |
 | iOS 设备 | iOS 13 或更新版本 |
-| `build android` | Linux x64、Windows x64 或 Apple Silicon Mac |
+| `build android` | Linux x64、Windows x64 或 Apple Silicon Mac。`armeabi-v7a` 引擎发布还没有 Windows 版 `gen_snapshot` 时，`armeabi-v7a` 宿主需要在 Linux 或 macOS 上构建，见[引擎与电脑](doc/android-abis-zh.md#引擎与电脑) |
 | `build ios` | 装有 Xcode 的 Apple Silicon Mac |
 | `patch android`、`patch ios` | 以上任意一种电脑 |
 
@@ -113,6 +113,7 @@ flutter_patcher 是一个带命令行工具的 Flutter 插件：
 | [API 参考](doc/api-reference-zh.md) | App 调用的 Dart API |
 | [生产部署](doc/production-playbook-zh.md) | 托管补丁文件、保管基线、签名、回滚、从 1.0 升级 |
 | [进阶操作](doc/advanced-zh.md) | KMS 签名、CI 中的密钥、停止签名、自定义宿主策略、S3、由自家服务端下发 |
+| [Android 32 位与 64 位](doc/android-abis-zh.md) | 该带哪些架构；构建、打补丁和下发 `arm64-v8a` 与 `armeabi-v7a` 宿主；测试 32 位版本 |
 | [从 1.0 升级](doc/upgrading-zh.md) | 继续为用 1.0.0 上线的 App 打补丁 |
 | [崩溃保护](doc/crash-protection-zh.md) | 补丁启动失败时会发生什么；启动诊断 |
 | [错误码与排障](doc/troubleshooting-zh.md) | 每个错误码和警告及其处理方法 |
