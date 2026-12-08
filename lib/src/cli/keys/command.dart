@@ -98,7 +98,7 @@ Future<Map<String, Object?>> _import(String project, String source) async {
   } else if (await Directory(source).exists()) {
     bundle = await KeyBundle.readDirectory(source);
   } else {
-    await rejectLinks(source);
+    await rejectLinks(source, what: 'Key file path');
     require(
       await File(source).exists(),
       'KEYS_NOT_FOUND',
@@ -113,7 +113,7 @@ Future<Map<String, Object?>> _import(String project, String source) async {
     'KEYS_MISMATCH',
     'This is not the patch key ${config.path} names.',
   );
-  final stored = await saveKeyStore(bundle);
+  final stored = await saveKeyStore(bundle, imported: true);
   if (!configured) await config.writeTrust(bundle.publicKey);
   return {
     'status': 'keys_imported',

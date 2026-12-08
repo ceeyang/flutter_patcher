@@ -1,3 +1,7 @@
+// Runs the CLI in subprocesses, each compiling it first: slow under load.
+@Timeout(Duration(minutes: 3))
+library;
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -208,10 +212,9 @@ void main() {
     test('a host alone is the one slot, as always', () async {
       final slots = await resolveSlots('android', found(['arm64-v8a']));
       expect(slots.keys, ['arm64-v8a']);
-      expect(
-        (await resolveSlots('ios', (abi) async => slot(abi))).keys,
-        ['ios-arm64'],
-      );
+      expect((await resolveSlots('ios', (abi) async => slot(abi))).keys, [
+        'ios-arm64',
+      ]);
     });
 
     test('every ABI slot found is patched, in canonical order', () async {
@@ -220,10 +223,9 @@ void main() {
         found(['armeabi-v7a', 'arm64-v8a']),
       );
       expect(slots.keys, ['arm64-v8a', 'armeabi-v7a']);
-      expect(
-        (await resolveSlots('android', found(['armeabi-v7a']))).keys,
-        ['armeabi-v7a'],
-      );
+      expect((await resolveSlots('android', found(['armeabi-v7a']))).keys, [
+        'armeabi-v7a',
+      ]);
     });
 
     test(
@@ -372,16 +374,14 @@ void main() {
         'armeabi-v7a',
         receipt: built(['engine', 'engine-armeabi-v7a', 'tools']),
       );
-      expect(
-        [for (final r in releasesToSelect({'armeabi-v7a': v7aAlone})) r.kind],
-        unorderedEquals(['engine-armeabi-v7a', 'tools']),
-      );
+      expect([
+        for (final r in releasesToSelect({'armeabi-v7a': v7aAlone})) r.kind,
+      ], unorderedEquals(['engine-armeabi-v7a', 'tools']));
       expect(engineAbis({'armeabi-v7a': v7aAlone}), [AndroidAbi.armeabiV7a]);
       final arm64 = slot('arm64-v8a', receipt: built(['engine', 'tools']));
-      expect(
-        [for (final r in releasesToSelect({'arm64-v8a': arm64})) r.kind],
-        unorderedEquals(['engine', 'tools']),
-      );
+      expect([
+        for (final r in releasesToSelect({'arm64-v8a': arm64})) r.kind,
+      ], unorderedEquals(['engine', 'tools']));
       expect(engineAbis({'arm64-v8a': arm64}), [AndroidAbi.arm64]);
       expect(engineAbis({'arm64-v8a': arm64, 'armeabi-v7a': v7aAlone}), [
         AndroidAbi.arm64,
@@ -419,10 +419,9 @@ void main() {
         }),
         [AndroidAbi.arm64, AndroidAbi.armeabiV7a],
       );
-      expect(
-        [for (final r in releasesToSelect({'armeabi-v7a': narrowed})) r.kind],
-        unorderedEquals(['engine', 'engine-armeabi-v7a', 'tools']),
-      );
+      expect([
+        for (final r in releasesToSelect({'armeabi-v7a': narrowed})) r.kind,
+      ], unorderedEquals(['engine', 'engine-armeabi-v7a', 'tools']));
       final otherTools = slot(
         'armeabi-v7a',
         receipt: {
@@ -522,10 +521,7 @@ void main() {
       for (final abi in ['arm64-v8a', 'armeabi-v7a']) {
         expect(File(p.join(out, abi, 'patch.json')).existsSync(), isTrue);
         expect((patches[abi] as Map)['output'], p.join(out, abi));
-        expect(
-          (patches[abi] as Map)['file'],
-          p.join(out, abi, '12-$abi.fptc'),
-        );
+        expect((patches[abi] as Map)['file'], p.join(out, abi, '12-$abi.fptc'));
       }
       expect(
         root.listSync().where((e) => e.path.contains('.pending-')),

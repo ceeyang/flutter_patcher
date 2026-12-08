@@ -135,14 +135,23 @@ Future<int> buildCommand(ArgResults args) async {
     );
 
     final host = requireSupportedHost(target: platform);
+    // Apple ships the iOS toolchain (Xcode, codesign) for macOS only: no
+    // other host builds one, whatever the project has.
+    require(
+      platform == 'android' || host.os == 'macos',
+      'HOST_UNSUPPORTED',
+      'build ios requires macOS with Xcode; patch ios runs on every host.',
+    );
 
-    final cache = managedCache(args['cache-dir'] as String?);
-    await rejectLinks(cache);
-    await Directory(cache).create(recursive: true);
-    final commands = Commands(cache);
+    // A --flutter-sdk that holds no SDK fails before anything is written.
+    if (args['flutter-sdk'] case final String requested) findFlutter(requested);
     final project = p.absolute(
       args['project'] as String? ?? Directory.current.path,
     );
+    final cache = managedCache(args['cache-dir'] as String?, project: project);
+    await rejectLinks(cache);
+    await Directory(cache).create(recursive: true);
+    final commands = Commands(cache);
     final config = await ProjectConfig.load(project);
     final request = await buildRequestOf(
       args,
@@ -166,12 +175,6 @@ Future<int> buildCommand(ArgResults args) async {
       'The host policy ABI is for ${request.platform}; use build '
           '${request.platform == 'ios' ? 'ios' : 'android or build appbundle'}.',
     );
-    // Apple ships the iOS toolchain (Xcode, codesign) for macOS only.
-    require(
-      platform == 'android' || host.os == 'macos',
-      'HOST_UNSUPPORTED',
-      'build ios requires macOS with Xcode; patch ios runs on every host.',
-    );
     await request.validate();
     final offline = args['offline'] == true;
     final baselineUri = Uri.parse(
@@ -182,25 +185,12 @@ Future<int> buildCommand(ArgResults args) async {
       commands,
       offline: offline,
     );
-    if (args['baseline-store'] == null && config.baselinesInProject) {
-      stderr.writeln(
-        'WARNING: BASELINE_STORE_LOCAL: this host\'s baseline is '
-        'kept only in ${config.baselineStore}; every patch of the host needs '
-        'it, so set baseline_store in ${ProjectConfig.file} to a durable store.',
-      );
-    }
-    if (!policy.signed) {
-      stderr.writeln(
-        'WARNING: UNSIGNED: this host accepts patch files that are not '
-        'signed, so whoever can hand the app a file can run code in it. To '
-        'sign, set trust.enabled to true in ${ProjectConfig.file} (run '
-        '`flutter_patcher init` first if it names no key) and build again.',
-      );
-    }
     // build archives a host's first baseline, so a new file store starts here.
     if (baselineUri.scheme == 'file') {
-      await rejectLinks(baselineUri.toFilePath());
-      await Directory(baselineUri.toFilePath()).create(recursive: true);
+      await FileBaselineStore.create(
+        baselineUri.toFilePath(),
+        inProject: args['baseline-store'] == null && config.baselinesInProject,
+      );
     }
     await baselineStore.probe();
     await rejectLinks(p.join(cache, 'doctor.lock'));
@@ -221,6 +211,23 @@ Future<int> buildCommand(ArgResults args) async {
       final android = await resolveAndroidSdk(commands, host, sdk.flutter);
       checkJavaHome(host);
       aapt = await selectAapt(android, host);
+    }
+    // Advice on the host being built, once the toolchain can build it: a
+    // build that cannot start says only why.
+    if (args['baseline-store'] == null && config.baselinesInProject) {
+      stderr.writeln(
+        'WARNING: BASELINE_STORE_LOCAL: this host\'s baseline is '
+        'kept only in ${config.baselineStore}; every patch of the host needs '
+        'it, so set baseline_store in ${ProjectConfig.file} to a durable store.',
+      );
+    }
+    if (!policy.signed) {
+      stderr.writeln(
+        'WARNING: UNSIGNED: this host accepts patch files that are not '
+        'signed, so whoever can hand the app a file can run code in it. To '
+        'sign, set trust.enabled to true in ${ProjectConfig.file} (run '
+        '`flutter_patcher init` first if it names no key) and build again.',
+      );
     }
     final artifacts = ArtifactStore(
       cache,
@@ -246,6 +253,7 @@ Future<int> buildCommand(ArgResults args) async {
           abi: artifacts.file(sdk, abi.engineKind, abi.engineJar),
     };
     final environment = EnvironmentBuilder(cache, commands, offline: offline);
+    progress('toolchain');
     final managed = await (platform == 'ios'
         ? environment.prepare(sdk, artifacts, ios: engine)
         : environment.prepare(sdk, artifacts, android: engines));
@@ -257,7 +265,11 @@ Future<int> buildCommand(ArgResults args) async {
       cache,
       aapt,
       engine,
-      BaselineRepository(p.join(cache, 'baselines'), baselineStore),
+      BaselineRepository(
+        p.join(cache, 'baselines'),
+        baselineStore,
+        origin: baselineUri.toString(),
+      ),
       artifacts.selected,
       engines: engines,
       engineJars: engineJars,

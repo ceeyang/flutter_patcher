@@ -3,9 +3,12 @@ import 'dart:io';
 
 import 'package:args/args.dart';
 import 'package:flutter_patcher/src/cli/build/defines.dart';
+import 'package:flutter_patcher/src/cli/build/outputs.dart' show dartSourcesKey;
 import 'package:flutter_patcher/src/cli/cli.dart';
 import 'package:flutter_patcher/src/cli/core.dart';
 import 'package:flutter_patcher/src/cli/patch/sources.dart';
+import 'package:flutter_patcher/src/cli/sdk/package_inputs.dart'
+    show pluginSourcesKey;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -392,6 +395,19 @@ void main() {
         target: 'lib/x.dart',
       );
       expect(read.toJson(), host().toJson());
+      // The digests a build records beside them are not read as inputs.
+      final digests = BuildInputs.read(
+        {
+          'build_inputs': {
+            ...host().toJson(),
+            dartSourcesKey: 'a' * 64,
+            pluginSourcesKey: {'my_plugin': 'b' * 64},
+          },
+        },
+        flavor: 'paid',
+        target: 'lib/x.dart',
+      );
+      expect(digests.toJson(), host().toJson());
       expect(read.recorded, isTrue);
       expect(read.treeShakeIcons, isTrue);
       expect(host().toJson()['schema'], 1);

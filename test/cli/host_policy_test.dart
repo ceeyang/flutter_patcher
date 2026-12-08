@@ -111,6 +111,33 @@ void main() {
     );
   });
 
+  test(
+    'a project without the platform says so, not that an id is missing',
+    () async {
+      final project = await Directory.systemTemp.createTemp('policy-platform-');
+      addTearDown(() => project.delete(recursive: true));
+      await Directory('${project.path}/android/app').create(recursive: true);
+      Matcher failure(String text) => throwsA(
+        isA<Failure>()
+            .having((f) => f.code, 'code', 'BUILD_CONFIG_INVALID')
+            .having((f) => f.message, 'message', contains(text)),
+      );
+      await expectLater(
+        projectApplicationId(project.path, 'ios'),
+        failure('has no ios/ directory'),
+      );
+      await expectLater(
+        projectApplicationId(project.path, 'ios'),
+        failure('flutter create --platforms ios .'),
+      );
+      // The platform is there; its project names no id.
+      await expectLater(
+        projectApplicationId(project.path, 'android'),
+        failure('Cannot find the application id'),
+      );
+    },
+  );
+
   test('a flavor or channel with anything but letters, digits and _ is a '
       'usage error', () async {
     final project = await Directory.systemTemp.createTemp('policy-of-');
@@ -181,7 +208,10 @@ void main() {
               .having(
                 (f) => f.message,
                 'message',
-                allOf(contains('com.example.app'), contains('"$applicationId"')),
+                allOf(
+                  contains('com.example.app'),
+                  contains('"$applicationId"'),
+                ),
               ),
         ),
         reason: applicationId,

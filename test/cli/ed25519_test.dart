@@ -1,3 +1,7 @@
+// Runs OpenSSL in subprocesses: slow under load.
+@Timeout(Duration(minutes: 3))
+library;
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -146,13 +150,13 @@ void main() {
       await File(input).writeAsBytes(message);
       final ours = p.join(temp.path, 'ours.sig');
       await File(ours).writeAsBytes(ed25519Sign(seed, message));
-      final verify = await Process.run('openssl', [
+      final verify = await Process.run(toolCommand('openssl'), [
         'pkeyutl', '-verify', '-rawin', '-pubin', '-inkey', spki, '-keyform',
         'DER', '-in', input, '-sigfile', ours, //
       ]);
       expect(verify.exitCode, 0, reason: '${verify.stderr}${verify.stdout}');
       final theirs = p.join(temp.path, 'theirs.sig');
-      final sign = await Process.run('openssl', [
+      final sign = await Process.run(toolCommand('openssl'), [
         'pkeyutl', '-sign', '-rawin', '-inkey', pkcs8, '-keyform', 'DER', '-in',
         input, '-out', theirs, //
       ]);
@@ -162,4 +166,23 @@ void main() {
     tags: 'openssl',
     skip: skipUnless('openssl') ?? false,
   );
+
+  // Git for Windows puts only Git\cmd on PATH; its openssl.exe is in
+  // Git\usr\bin, and without it the OpenSSL tests skipped on a new Windows.
+  test('the OpenSSL Git for Windows bundles is found from where git is', () {
+    final git = Directory.systemTemp.createTempSync('git-install-');
+    addTearDown(() => git.deleteSync(recursive: true));
+    File touch(List<String> parts) =>
+        File(p.joinAll([git.path, ...parts]))..createSync(recursive: true);
+    final cmdGit = touch(['cmd', 'git.exe']),
+        mingwGit = touch(['mingw64', 'bin', 'git.exe']);
+    expect(gitBundledTool('openssl', cmdGit.path), isNull);
+    final openssl = touch(['usr', 'bin', 'openssl.exe']);
+    expect(gitBundledTool('openssl', cmdGit.path), openssl.path);
+    expect(gitBundledTool('openssl', mingwGit.path), openssl.path);
+    // The tool the OpenSSL tests run is a command that starts, or skipped.
+    if (skipUnless('openssl') == null) {
+      expect(hasTool(toolCommand('openssl'), const ['version']), isTrue);
+    }
+  });
 }

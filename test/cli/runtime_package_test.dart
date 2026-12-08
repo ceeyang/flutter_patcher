@@ -11,6 +11,7 @@ void main() {
     'runtime wrapper has stable source and lives only under isolated config',
     () async {
       final root = await Directory.systemTemp.createTemp('runtime-package-');
+      addTearDown(() => root.delete(recursive: true));
       final sources = <String>[];
       for (final sub in ['build', 'patch']) {
         final config = p.join(root.path, sub, '.dart_tool/package_config.json');
@@ -34,12 +35,9 @@ void main() {
         );
       }
       expect(sources[0], sources[1]);
-      final source = bootstrapSource(
-        'demo',
-        'main.dart',
-        {'arm64-v8a': 'a' * 64},
-        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
-      );
+      final source = bootstrapSource('demo', 'main.dart', {
+        'arm64-v8a': 'a' * 64,
+      }, 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=');
       expect(source, contains('loadModule: loadModule'));
       expect(source, isNot(contains('ensureInitialized')));
     },

@@ -4,17 +4,29 @@
 
 > 修改 Flutter App 中的一行文字，不重新安装 App，让这处改动以补丁的形式出现在 Android 手机上。
 
-全程只用你的电脑和一台通过 USB 连接的手机，所以不需要服务器，也不需要签名密钥。大约需要 15 分钟，其中几分钟用于首次下载引擎。使用 iPhone 时，见[iOS 的不同之处](#ios-的不同之处)。
+全程只用你的电脑和一台通过 USB 连接的手机，所以不需要服务器，也不需要签名密钥。使用 iPhone 时，见[iOS 的不同之处](#ios-的不同之处)。
+
+所需时间主要取决于网速。第一次运行 `doctor` 和第一次 `build android` 要下载约 4 GB 到 `~/.flutter_patcher`（引擎、工具、Gradle 依赖）；Gradle 还会往 Android SDK 里装插件用的 NDK 27.0.12077973 和 CMake 3.22.1，约 2 GB（App 自己用的 NDK 28.2.13676358 没装时，再加约 2 GB）。网速约 10 MB/s 时总共 15 分钟左右；约 1 MB/s 时要 1 小时左右甚至更久。在终端里，首次 `doctor` 和首次 `build` 会有很长时间停在某一行 `flutter_patcher: <step>...` 上，这是在下载，不是卡住了。之后再运行只要几分钟。
 
 ## 开始之前
 
 | 需要 | 检查方法 |
 |---|---|
-| Linux x64、Windows x64 或 Apple Silicon Mac，已安装 Git | `git --version` |
-| Flutter 3.47.0 到 3.50.1，在 `PATH` 中 | `flutter --version` |
+| Linux x64、Windows x64 或 Apple Silicon Mac，已安装 Git；Linux 上还要 `curl`、`unzip`、`xz-utils`、`zip`（Flutter 自己需要） | `git --version`；Ubuntu 上 `sudo apt install curl git unzip xz-utils zip` |
+| Flutter 3.47.0 到 3.50.1，在 `PATH` 中。比 3.50.1 新的 stable（例如 3.50.2）不受支持，`doctor` 会拒绝，见下方 | `flutter --version` |
+| JDK 17 或更新版本（Android Studio 自带的 JDK 即可） | `java -version`，或 `flutter doctor -v` 的 Java 一行 |
+| Android SDK：platform-tools、一个 platform、build-tools，并已接受全部许可；SDK 目录可写，首次构建时 Gradle 会往里装 NDK 和 CMake | `sdkmanager --licenses`（或 `flutter doctor --android-licenses`）；`doctor` 的 `android_sdk` 一项会检查 |
 | 一台 Android 9 或更新版本、`arm64-v8a` 的手机，已开启 USB 调试。32 位（`armeabi-v7a`）的手机也可以，构建时加 `--target-platform android-arm`，见 [Android 32 位与 64 位](android-abis-zh.md) | `adb devices` 列出这台手机 |
 | 一个 Flutter 项目，`pubspec.yaml` 的 `version` 带构建号，例如 `1.0.0+1` | `flutter create` 新建的项目默认如此 |
-| 首次运行时能访问 GitHub | 引擎和工具从这里下载一次 |
+| 首次运行时能访问 GitHub（flutter_patcher 的引擎和工具）、Google 的存储和下载服务（`storage.googleapis.com`、`dl.google.com`：Dart SDK、Flutter 引擎、Android 组件）、Gradle 和 Maven 仓库（`services.gradle.org`、`repo.maven.apache.org`、`maven.google.com`） | 只在首次运行时下载，之后都从缓存读取 |
+
+**安装 Flutter 3.50.1，而不是最新 stable。** Flutter 官网默认给出的是最新 stable，它可能比 flutter_patcher 支持的版本新。指定版本安装的办法任选其一：
+
+- 用 [fvm](https://fvm.app)：`fvm install 3.50.1`，然后把 `~/fvm/versions/3.50.1/bin`（Windows 上是 `%USERPROFILE%\fvm\versions\3.50.1\bin`）放到 `PATH` 最前面，或者在项目里运行 `fvm use 3.50.1` 后用 `fvm flutter`、`fvm dart`。
+- 从 [Flutter SDK 归档页](https://docs.flutter.dev/install/archive)下载 3.50.1 的压缩包，解压后把其中的 `flutter/bin` 加到 `PATH`。
+- 用 Git：`git clone -b 3.50.1 https://github.com/flutter/flutter.git`。
+
+**`~/.flutter_patcher` 放不下时**：缓存会增长到 4 GB 以上。系统盘小的话，可以先把它建在别的盘上，再用符号链接（Windows 上用目录联接 `mklink /J`）链回主目录，例如 `ln -s /data/flutter_patcher ~/.flutter_patcher`，详见[命令行参考](cli-zh.md#目录)。
 
 ## 第 1 步：添加依赖
 
@@ -24,7 +36,7 @@ dart run flutter_patcher init
 dart run flutter_patcher doctor
 ```
 
-`doctor` 最后一行以 `Toolchain ready.` 开头即可。失败时按错误码查[排障](troubleshooting-zh.md)。
+`doctor` 最后一行以 `Toolchain ready` 开头即可。如果上面有 `[warning] android_sdk`，先按它的提示装好 Android SDK、接受许可，否则下一步 `build android` 会失败。失败时按错误码查[排障](troubleshooting-zh.md)。
 
 然后修改 `lib/main.dart`：
 

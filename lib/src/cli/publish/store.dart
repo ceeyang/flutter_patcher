@@ -50,7 +50,7 @@ class FilePublishStore implements PublishStore {
   final String root;
   Future<T> _locked<T>(Future<T> Function() action) =>
       serialized(root, () async {
-        await rejectLinks(root);
+        await rejectLinks(root, what: 'Store path');
         await Directory(root).create(recursive: true);
         final path = p.join(root, '.publish.lock');
         await rejectLinks(path);

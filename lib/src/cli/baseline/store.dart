@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../core.dart';
+import '../project.dart';
 import 'manifest.dart';
 
 abstract class BaselineStore {
@@ -64,15 +65,50 @@ Future<T> serialized<T>(String key, Future<T> Function() action) async {
 
 class FileBaselineStore implements BaselineStore {
   final String root;
-  FileBaselineStore(String path) : root = p.normalize(p.absolute(path));
+
+  /// The project's own store, which no setting names: its first build
+  /// creates it, so while it does not exist the project has archived no host.
+  /// A store that is named and does not exist is a wrong or unmounted path.
+  final bool inProject;
+  FileBaselineStore(String path, {this.inProject = false})
+    : root = p.normalize(p.absolute(path));
+
+  /// Creates the store directory at [path], as build does before it
+  /// archives. The project's own store ([inProject]) also gets a
+  /// `.gitattributes` of its own, once, so that git commits and checks out
+  /// its objects byte for byte (no CRLF conversion of `apk-….json`); the
+  /// project's own `.gitattributes` is never touched.
+  static Future<void> create(String path, {bool inProject = false}) async {
+    await rejectLinks(path, what: 'Baseline store path');
+    await Directory(path).create(recursive: true);
+    if (!inProject) return;
+    final attributes = File(p.join(path, '.gitattributes'));
+    await rejectLinks(attributes.path);
+    if (await attributes.exists()) return;
+    await attributes.writeAsString(
+      '# Written by flutter_patcher: baselines are stored byte for byte.\n'
+      '* -text\n',
+    );
+  }
+
   @override
   Future<void> probe() async {
-    await rejectLinks(root);
+    await rejectLinks(root, what: 'Baseline store path');
+    if (await Directory(root).exists()) return;
     require(
-      await Directory(root).exists(),
+      !inProject,
+      'BASELINE_NOT_FOUND',
+      'This project has not been built yet: no host baseline is archived, as '
+          '$root does not exist. Run `flutter_patcher build` for the host this '
+          'patch is for; for a host built on another machine, name the store '
+          'it archived into with --baseline-store or baseline_store in '
+          '${ProjectConfig.file}.',
+    );
+    throw Failure(
       'BASELINE_STORE_UNREACHABLE',
-      'File store directory $root does not exist; build creates it, so a '
-          'host built elsewhere keeps its baselines in another store.',
+      'File store directory $root does not exist; check the store path. '
+          'build creates the store it archives into, so a host built '
+          'elsewhere keeps its baselines in another store.',
     );
   }
 

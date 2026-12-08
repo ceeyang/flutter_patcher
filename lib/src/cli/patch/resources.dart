@@ -31,15 +31,53 @@ void assetKey(String key) {
   );
 }
 
-Future<List<String>> readObjectFontSources(String bundle) async {
-  final file = File(p.join(bundle, 'FontManifest.json'));
-  if (!await file.exists()) return [];
-  final rows = jsonDecode(await file.readAsString()) as List;
-  return [
-    for (final row in rows)
-      if (row['family'] != 'MaterialIcons')
-        for (final font in row['fonts'] as List) font['asset'] as String,
-  ];
+/// The name the framework asks the engine for the asset [key] by
+/// (`rootBundle.load`, `ImmutableBuffer.fromAsset`): the manifest key as an
+/// encoded URI path, `assets/a b.txt` as `assets/a%20b.txt`. `flutter build`
+/// names the asset's file in the bundle so, and the engine looks a patch's
+/// assets up by the name it is asked for, so a patch carries them under it.
+String assetFileName(String key) => Uri(path: Uri.encodeFull(key)).path;
+
+/// The icon font families flutter_tools subsets even when the app uses no
+/// icon of them, and the one code point it keeps of each, read from the
+/// icon tree shaker of the Flutter SDK at [sdk] (its
+/// `_kKnownIconFontFallbackCodePoints`); empty for an SDK without them.
+Future<Map<String, int>> iconFontFallbacks(String sdk) async {
+  final shaker = File(
+    p.join(
+      sdk,
+      'packages/flutter_tools/lib/src/build_system/targets/icon_tree_shaker.dart',
+    ),
+  );
+  if (!await shaker.exists()) return const {};
+  final table = RegExp(
+    r'_kKnownIconFontFallbackCodePoints\s*=\s*<String,\s*int>\{([^}]*)\}',
+  ).firstMatch(await shaker.readAsString());
+  if (table == null) return const {};
+  return {
+    for (final row in RegExp(
+      r'''['"]([^'"]+)['"]\s*:\s*(0x[0-9a-fA-F]+|\d+)''',
+    ).allMatches(table[1]!))
+      row[1]!: int.parse(row[2]!),
+  };
+}
+
+/// Whether [bytes] are the file whose SHA-256 is [digest] but for line
+/// endings: with every CRLF made LF, or every LF made CRLF, as Git's
+/// `core.autocrlf` checks text out.
+bool differsOnlyInLineEndings(List<int> bytes, String digest) {
+  // Without a line feed there is no line ending to differ in.
+  if (!bytes.contains(0x0a)) return false;
+  final lf = BytesBuilder(copy: false), crlf = BytesBuilder(copy: false);
+  for (var i = 0; i < bytes.length; i++) {
+    final b = bytes[i];
+    if (b == 0x0d && i + 1 < bytes.length && bytes[i + 1] == 0x0a) continue;
+    lf.addByte(b);
+    if (b == 0x0a) crlf.addByte(0x0d);
+    crlf.addByte(b);
+  }
+  return sha256.convert(lf.takeBytes()).toString() == digest ||
+      sha256.convert(crlf.takeBytes()).toString() == digest;
 }
 
 /// Flutter AssetManifest.bin uses StandardMessageCodec. Only its data types
@@ -234,32 +272,159 @@ class PatchResources {
   final Map<String, List<int>> entries = {};
   final List<Map<String, dynamic>> assets = [], fonts = [];
 
+  /// The asset manifest keys of [assets], as the developer wrote them. A row
+  /// of [assets] names its asset as the engine is asked for it
+  /// ([assetFileName]).
+  final List<String> keys = [];
+
   /// Release asset keys (or image variants) the current bundle lacks.
   final List<String> deleted = [];
 
-  Future<List<int>> read(String key) async {
-    assetKey(key);
-    final file = File(p.join(bundle, key));
+  /// Asset keys carried whose bytes differ from the host's only in line
+  /// endings (CRLF against LF), as a checkout with another `core.autocrlf`
+  /// leaves text files. They are carried all the same: the app reads them.
+  final List<String> lineEndings = [];
+
+  /// Whether those are all the assets carried differ in: every other one
+  /// is the host's own, and so is every manifest entry.
+  bool onlyLineEndings = false;
+
+  /// The bundle's font file of each of [fonts], in their order.
+  final List<String> fontSources = [];
+
+  /// Font files of the bundle the host carries as a subset
+  /// ([markHostSubsets]), and the code points each subset keeps.
+  final Map<String, Set<int>> hostSubsets = {};
+
+  int _subsets = 0;
+
+  /// The font [source] of the bundle, subset to [points] by the SDK's
+  /// font-subset, as Flutter's icon tree shaker does it.
+  Future<List<int>> _subset(String source, Set<int> points) async {
+    final output = p.join(work, 'font-${_subsets++}.otf');
+    final host = HostIdentity.current();
+    final binary = p.join(sdk, host.toolchain(host.exe('font-subset')));
+    require(
+      await File(binary).exists(),
+      'FONT_SUBSET_FAILED',
+      'SDK font-subset is missing',
+    );
+    await commands.run(
+      binary,
+      [output, p.join(bundle, source)],
+      inputBytes: utf8.encode((points.toList()..sort()).join(' ')),
+      code: 'FONT_SUBSET_FAILED',
+    );
+    require(
+      await File(output).exists() && await File(output).length() > 0,
+      'FONT_SUBSET_FAILED',
+      'font-subset produced no font',
+    );
+    return File(output).readAsBytes();
+  }
+
+  /// Finds the font files a host that subsets its icon fonts carries as
+  /// Flutter's subset of the very file in the bundle. [hostIcons] are the
+  /// host's constant IconData, [hostFiles] its resource inventory.
+  ///
+  /// `flutter build` of the host subset every single-font family its code
+  /// has constant IconData of, and the families flutter_tools subsets even
+  /// when no icon of them is used ([iconFontFallbacks]: MaterialIcons and
+  /// CupertinoIcons today). The bundle a bytecode patch compares is built
+  /// without subsetting, so such a file never equals the host's, and an
+  /// unchanged project would carry it in every patch. Here the bundle's
+  /// file is subset the same way; when that gives the host's bytes, the
+  /// font file itself has not changed, and [collect] and [collectFonts]
+  /// take it for the host's. Anything else stays a difference: a font file
+  /// that did change is still carried.
+  Future<void> markHostSubsets(
+    List<dynamic>? hostIcons,
+    Map<dynamic, dynamic> hostFiles,
+  ) async {
+    final fontFile = File(p.join(bundle, 'FontManifest.json'));
+    if (!await fontFile.exists()) return;
+    final used = <String, Set<int>>{};
+    for (final raw in hostIcons ?? const []) {
+      final family = raw['fontFamily'], package = raw['fontPackage'];
+      if (family is! String || raw['codePoint'] is! int) continue;
+      used
+          .putIfAbsent(
+            package == null ? family : 'packages/$package/$family',
+            () => {},
+          )
+          .add(raw['codePoint'] as int);
+    }
+    Map<String, int>? fallbacks;
+    for (final definition
+        in jsonDecode(await fontFile.readAsString()) as List) {
+      final family = definition['family'] as String,
+          sources = definition['fonts'] as List;
+      // Flutter subsets a family of one font file only.
+      if (sources.length != 1) continue;
+      final source = sources.single['asset'] as String;
+      final host = hostFiles[source]?['sha256'];
+      if (host == null || !await File(p.join(bundle, source)).exists()) {
+        continue;
+      }
+      if (sha256.convert(await read(source)).toString() == host) continue;
+      fallbacks ??= await iconFontFallbacks(sdk);
+      final fallback = fallbacks[family];
+      for (final points in [
+        used[family],
+        if (fallback != null) {fallback},
+      ]) {
+        if (points == null || points.isEmpty) continue;
+        if (sha256.convert(await _subset(source, points)).toString() == host) {
+          hostSubsets[source] = points;
+          break;
+        }
+      }
+    }
+  }
+
+  /// The file [name] of the bundle: a font or a manifest by its name, an
+  /// asset by the name [bundleFile] gives.
+  Future<List<int>> read(String name) async {
+    assetKey(name);
+    final file = File(p.join(bundle, name));
     await rejectLinks(file.path);
     require(
       await file.exists() && await file.length() <= 64 * 1024 * 1024,
       'PATCH_ASSET_INVALID',
-      'Missing or oversized resource: $key',
+      'Missing or oversized resource: $name',
     );
     return file.readAsBytes();
   }
 
+  /// The bundle file of the asset [key], which is also its entry in a host's
+  /// resource inventory. `flutter build` writes it under the key's encoded
+  /// URI path; a key whose characters it encodes otherwise than the
+  /// framework does is still found.
+  Future<String> bundleFile(String key) async {
+    assetKey(key);
+    final asked = assetFileName(key);
+    for (final name in {asked, Uri(pathSegments: key.split('/')).path, key}) {
+      if (await File(p.join(bundle, name)).exists()) return name;
+    }
+    return asked;
+  }
+
+  /// Carries the asset [key] with [bytes], under the name the engine is
+  /// asked for it by.
   void addAsset(String key, List<int> bytes) {
     assetKey(key);
-    final path = 'assets/$key';
+    final name = assetFileName(key);
+    assetKey(name);
+    final path = 'assets/$name';
     require(
       !entries.containsKey(path),
       'PATCH_ASSET_INVALID',
       'Duplicate resource: $key',
     );
     entries[path] = bytes;
+    keys.add(key);
     assets.add({
-      'key': key,
+      'key': name,
       'path': path,
       'length': bytes.length,
       'sha256': sha256.convert(bytes).toString(),
@@ -311,8 +476,11 @@ class PatchResources {
     if (requested.isEmpty) {
       for (final key in current.keys) {
         for (final variant in variants(current, key)) {
-          final bytes = await read(variant);
-          if ((baseline['files'] as Map)[variant]?['sha256'] !=
+          final file = await bundleFile(variant);
+          // The host's subset of this very font file: no change.
+          if (hostSubsets.containsKey(file)) continue;
+          final bytes = await read(file);
+          if ((baseline['files'] as Map)[file]?['sha256'] !=
               sha256.convert(bytes).toString()) {
             selected.add(key);
           }
@@ -322,9 +490,25 @@ class PatchResources {
     }
     final keys = {for (final k in selected) ...variants(current, k)}.toList()
       ..sort();
+    final hostFiles = baseline['files'] as Map;
+    // Whether anything carried differs from the host beyond line endings.
+    var real = selected.any((k) => canonical(old[k]) != canonical(current[k]));
     for (final key in keys) {
-      addAsset(key, await read(key));
+      final file = await bundleFile(key);
+      final bytes = await read(file);
+      addAsset(key, bytes);
+      final host = hostFiles[file]?['sha256'];
+      if (hostSubsets.containsKey(file) ||
+          host == sha256.convert(bytes).toString()) {
+        continue;
+      }
+      if (host is String && differsOnlyInLineEndings(bytes, host)) {
+        lineEndings.add(key);
+      } else {
+        real = true;
+      }
     }
+    onlyLineEndings = lineEndings.isNotEmpty && !real;
     if (selected.isNotEmpty) {
       final merged = {...old, for (final key in selected) key: current[key]};
       addAsset('AssetManifest.bin', AssetCodec.encode(merged));
@@ -430,31 +614,18 @@ class PatchResources {
             sha256.convert(bytes).toString() == hostFiles[source]?['sha256']) {
           continue;
         }
-        if (points != null) {
-          final output = p.join(work, 'font-${fonts.length}.otf');
-          final host = HostIdentity.current();
-          final binary = p.join(sdk, host.toolchain(host.exe('font-subset')));
-          require(
-            await File(binary).exists(),
-            'FONT_SUBSET_FAILED',
-            'SDK font-subset is missing',
-          );
-          await commands.run(
-            binary,
-            [output, p.join(bundle, source)],
-            inputBytes: utf8.encode((points.toList()..sort()).join(' ')),
-            code: 'FONT_SUBSET_FAILED',
-          );
-          require(
-            await File(output).exists() && await File(output).length() > 0,
-            'FONT_SUBSET_FAILED',
-            'font-subset produced no font',
-          );
-          bytes = await File(output).readAsBytes();
+        // The host has this very file, subset: nothing to carry while its
+        // glyphs cover the patch's icons. Otherwise the whole file ships.
+        if (points == null &&
+            (hostSubsets[source]?.containsAll(groups[family] ?? const {}) ??
+                false)) {
+          continue;
         }
+        if (points != null) bytes = await _subset(source, points);
         final path =
             'fonts/${sha256.convert(utf8.encode('$family/$i')).toString()}.otf';
         entries[path] = bytes;
+        fontSources.add(source);
         fonts.add({
           'family': family,
           'path': path,

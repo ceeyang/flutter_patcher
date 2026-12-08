@@ -49,7 +49,7 @@ class ProjectConfig {
 
   static Future<ProjectConfig> load(String project) async {
     final path = p.join(project, file);
-    await rejectLinks(path);
+    await rejectLinks(path, what: 'Project path');
     var values = const {};
     if (await File(path).exists()) {
       final document = parseYaml(await File(path).readAsString(), file);
@@ -188,7 +188,7 @@ class ProjectConfig {
   }
 
   Future<void> _write(String text) async {
-    await rejectLinks(path);
+    await rejectLinks(path, what: 'Project path');
     final staging = File(temporaryName(path));
     await staging.writeAsString(text, flush: true);
     await staging.renameRetry(path);

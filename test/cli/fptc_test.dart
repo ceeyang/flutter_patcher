@@ -28,6 +28,7 @@ void main() {
   late PatchDraft draft;
   setUpAll(() async {
     final root = (await Directory.systemTemp.createTemp('fptc-')).path;
+    addTearDown(() => Directory(root).delete(recursive: true));
     final module = File(p.join(root, 'module.bc'))
       ..writeAsStringSync('synthetic bytecode for the file format only');
     draft = await packPatch(

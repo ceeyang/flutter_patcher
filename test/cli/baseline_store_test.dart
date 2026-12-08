@@ -58,7 +58,10 @@ void main() {
       await request.response.close();
     });
   });
-  tearDown(() => server.close(force: true));
+  tearDown(() async {
+    await server.close(force: true);
+    await temp.delete(recursive: true);
+  });
   test('object names accept the armeabi-v7a release slot', () {
     for (final name in [
       'release-default-1-armeabi-v7a.tar.gz',
@@ -109,6 +112,28 @@ void main() {
       await expectLater(store.probe(), throwsA(isA<Failure>()));
     },
   );
+  test('the project\'s own store keeps git from converting what it holds, '
+      'and leaves a .gitattributes already there alone', () async {
+    final own = p.join(temp.path, 'app', '.flutter_patcher', 'baselines');
+    await FileBaselineStore.create(own, inProject: true);
+    final attributes = File(p.join(own, '.gitattributes'));
+    expect(attributes.readAsStringSync(), contains('* -text'));
+    // Created once: what the user wrote there stays as it is.
+    attributes.writeAsStringSync('# mine\n');
+    await FileBaselineStore.create(own, inProject: true);
+    expect(attributes.readAsStringSync(), '# mine\n');
+    // The store still takes objects beside it.
+    final source = File(p.join(temp.path, 'a.json'))..writeAsStringSync('{}');
+    expect(
+      await FileBaselineStore(own).put('apk-${'a' * 64}.json', source.path),
+      isTrue,
+    );
+    // A store a setting names is not the project's: nothing is added to it.
+    final named = p.join(temp.path, 'named');
+    await FileBaselineStore.create(named);
+    expect(Directory(named).listSync(), isEmpty);
+  });
+
   test('upload error propagates without sidecar', () async {
     final source = p.join(temp.path, 'source');
     await File(source).writeAsString('bytes');

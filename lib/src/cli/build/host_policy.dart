@@ -228,6 +228,13 @@ Future<String> buildNumber(String project) async {
 /// The one application id [project]'s Gradle or Xcode project declares.
 Future<String> projectApplicationId(String project, String platform) async {
   final ids = <String>{};
+  require(
+    await Directory(p.join(project, platform)).exists(),
+    'BUILD_CONFIG_INVALID',
+    'This project has no $platform/ directory, so it has no '
+        '${platform == 'ios' ? 'iOS' : 'Android'} app to build. Add it with '
+        '`flutter create --platforms $platform .`, or check --project.',
+  );
   if (platform == 'android') {
     for (final name in ['build.gradle.kts', 'build.gradle']) {
       final file = File(p.join(project, 'android', 'app', name));

@@ -38,7 +38,7 @@ Changes to native code or to the Flutter version still need a store release.
 | Change | Patchable | Why |
 |---|:---:|---|
 | Your Dart code | ✅ | |
-| Pure-Dart dependencies, such as `dio` or `intl` | ✅ | |
+| Pure-Dart dependencies, such as `dio` | ✅ | A bytecode host cannot take a package whose code makes `dynamic` calls it does not allow, such as `intl`; an SO host takes any |
 | Added or changed images, fonts and other assets | ✅ | |
 | Removed assets | ❌ | A patch overrides assets and cannot remove them |
 | Native code, platform plugins and FFI packages, such as `mmkv` or `isar` | ❌ | A patch carries only Dart code and assets |

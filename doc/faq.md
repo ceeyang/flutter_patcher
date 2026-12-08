@@ -88,7 +88,7 @@ Yes. Only `build ios` needs an Apple Silicon Mac; `patch ios` runs on any suppor
 
 ### Does a Windows checkout change what `patch` compares?
 
-Yes, when Git converts line endings to `CRLF`: the files then differ byte for byte from a baseline built with `LF`, and `patch` reports every file as changed. The fix is in [Troubleshooting](troubleshooting.md).
+It can, in either direction. `patch` compares files byte for byte with the working tree the host was built from, so the checkout you patch from needs the same line endings as that tree. A default Git for Windows checkout has `CRLF`, and so does a project made by `flutter create` on Windows; a checkout on Linux or macOS, or one with `eol=lf` in `.gitattributes`, has `LF`. A host built on Linux or macOS and patched from a default Windows checkout differs, and so does a host built on Windows from `CRLF` files and patched from an `LF` checkout. See [Every file shows as changed](troubleshooting.md#every-file-shows-as-changed) for how to match them.
 
 ### Is this allowed in every app store?
 

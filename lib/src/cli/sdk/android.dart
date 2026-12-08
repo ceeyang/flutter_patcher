@@ -35,6 +35,106 @@ String? locateAndroidSdk(
   return null;
 }
 
+/// The SDK Flutter reports (`flutter config --machine`), or null: the one
+/// `flutter config --android-sdk` set, else the one Flutter found itself
+/// (ANDROID_HOME, ANDROID_SDK_ROOT, its default location, ...).
+Future<String?> configuredAndroidSdk(
+  Commands commands,
+  String flutterLauncher,
+) async {
+  final result = await commands.runResult(flutterLauncher, [
+    '--suppress-analytics',
+    'config',
+    '--machine',
+  ]);
+  final start = result.stdout.indexOf('{');
+  if (result.exitCode != 0 || start < 0) return null;
+  try {
+    return (jsonDecode(result.stdout.substring(start)) as Map)['android-sdk']
+        as String?;
+  } on FormatException {
+    return null;
+  }
+}
+
+/// [configured] when it holds build-tools, else [locateAndroidSdk].
+String? _usableAndroidSdk(
+  HostIdentity host,
+  String? configured,
+  Map<String, String>? environment,
+) =>
+    configured != null &&
+        configured.isNotEmpty &&
+        Directory(p.join(configured, 'build-tools')).existsSync()
+    ? configured
+    : locateAndroidSdk(host, environment: environment);
+
+/// `a`, `a and b`, `a, b and c`.
+String _names(List<String> names) => names.length == 1
+    ? names.single
+    : '${names.take(names.length - 1).join(', ')} and ${names.last}';
+
+/// Why no Android SDK was found, for `ANDROID_SDK_MISSING`: what each place
+/// that names one ([configured] by `flutter config --android-sdk`,
+/// ANDROID_HOME, ANDROID_SDK_ROOT, the default location) holds instead,
+/// each path told once, and what to install.
+String missingAndroidSdk(
+  HostIdentity host, {
+  String? configured,
+  Map<String, String>? environment,
+}) {
+  final env = environment ?? Platform.environment;
+  final home = env['HOME'] ?? env['USERPROFILE'];
+  final fallback = host.isWindows && env['LOCALAPPDATA'] != null
+      ? p.join(env['LOCALAPPDATA']!, 'Android', 'Sdk')
+      : host.os == 'macos' && home != null
+      ? p.join(home, 'Library', 'Android', 'sdk')
+      : host.os == 'linux' && home != null
+      ? p.join(home, 'Android', 'Sdk')
+      : null;
+  final named = [
+    ('ANDROID_HOME', env['ANDROID_HOME']),
+    ('ANDROID_SDK_ROOT', env['ANDROID_SDK_ROOT']),
+    ('the default location', fallback),
+  ];
+  // `flutter config --machine` reports the SDK Flutter found when none is
+  // configured, from these same places: one of them names it then.
+  final sources = [
+    if (!named.any((n) => n.$2 != null && p.equals(n.$2!, configured ?? '')))
+      ('flutter config --android-sdk', configured),
+    ...named,
+  ];
+  // Each path once, with every place that names it.
+  final places = <String, List<String>>{};
+  for (final (name, path) in sources) {
+    if (path == null || path.isEmpty) continue;
+    final key = places.keys.firstWhere(
+      (known) => p.equals(known, path),
+      orElse: () => path,
+    );
+    places.putIfAbsent(key, () => []).add(name);
+  }
+  final found = [
+    for (final MapEntry(key: path, value: names) in places.entries)
+      if (Directory(path).existsSync())
+        '${_names(names)} ($path) ${names.length == 1 ? 'has' : 'have'} no '
+            'build-tools'
+      else if (!(names.length == 1 && names.single == 'the default location'))
+        '${_names(names)} ($path) ${names.length == 1 ? 'does' : 'do'} not '
+            'exist',
+  ];
+  const install =
+      'install build-tools and a platform with `sdkmanager '
+      '"build-tools;<version>" "platforms;android-<level>"` (the NDK and '
+      'CMake a build needs it installs itself), and accept the licences with '
+      '`sdkmanager --licenses`';
+  return found.isEmpty
+      ? 'No Android SDK: install one (Android Studio, or its command-line '
+            'tools), $install; then select it with flutter config '
+            '--android-sdk or ANDROID_HOME.'
+      : 'No usable Android SDK: ${found.join('; ')}. In the SDK, $install.';
+}
+
 /// The Android SDK the way Flutter itself resolves it: `flutter config
 /// --android-sdk` first, then [locateAndroidSdk]. Gradle builds use Flutter's
 /// choice, so the CLI must not reject a host where only the config is set.
@@ -43,33 +143,46 @@ Future<String> resolveAndroidSdk(
   HostIdentity host,
   String flutterLauncher,
 ) async {
-  String? configured;
-  final result = await commands.runResult(flutterLauncher, [
-    '--suppress-analytics',
-    'config',
-    '--machine',
-  ]);
-  final start = result.stdout.indexOf('{');
-  if (result.exitCode == 0 && start >= 0) {
-    try {
-      configured =
-          (jsonDecode(result.stdout.substring(start)) as Map)['android-sdk']
-              as String?;
-    } on FormatException {
-      configured = null;
-    }
-  }
-  final sdk =
-      configured != null &&
-          Directory(p.join(configured, 'build-tools')).existsSync()
-      ? configured
-      : locateAndroidSdk(host);
+  final configured = await configuredAndroidSdk(commands, flutterLauncher);
+  final sdk = _usableAndroidSdk(host, configured, null);
   require(
     sdk != null,
     'ANDROID_SDK_MISSING',
-    'No Android SDK: select one with flutter config --android-sdk or ANDROID_HOME.',
+    missingAndroidSdk(host, configured: configured),
   );
   return sdk!;
+}
+
+/// What `doctor` says of Android builds here: the SDK a build would use
+/// ([configured] by `flutter config --android-sdk` first, as for a build)
+/// and whether its licences were accepted, without which Gradle installs
+/// nothing a build needs. It only looks: nothing is installed or accepted,
+/// and no device tool (adb) is started.
+({bool ready, String message}) androidReadiness(
+  HostIdentity host, {
+  String? configured,
+  Map<String, String>? environment,
+}) {
+  final sdk = _usableAndroidSdk(host, configured, environment);
+  if (sdk == null) {
+    return (
+      ready: false,
+      message:
+          '${missingAndroidSdk(host, configured: configured, environment: environment)} '
+          'build android and build appbundle need it.',
+    );
+  }
+  if (!File(p.join(sdk, 'licenses', 'android-sdk-license')).existsSync()) {
+    return (
+      ready: false,
+      message:
+          'The Android SDK at $sdk has no accepted licences: run '
+          '`sdkmanager --licenses` (or `flutter doctor --android-licenses`) '
+          'before build android, which installs the NDK and CMake it needs '
+          'only under accepted licences.',
+    );
+  }
+  return (ready: true, message: 'Android SDK at $sdk, licences accepted');
 }
 
 /// Numeric build-tools ordering: `34.0.0` sorts after `9.0.0`, and

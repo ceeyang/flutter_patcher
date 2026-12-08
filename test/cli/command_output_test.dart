@@ -25,6 +25,7 @@ void main() {
     'a batch launcher under a spaced path receives spaced arguments',
     () async {
       final root = (await Directory.systemTemp.createTemp('launcher ')).path;
+      addTearDown(() => Directory(root).delete(recursive: true));
       final launcher = p.join(root, 'tool dir', 'echo.bat');
       await File(launcher).create(recursive: true);
       await File(launcher).writeAsString('@echo off\r\necho [%~1][%~2]\r\n');

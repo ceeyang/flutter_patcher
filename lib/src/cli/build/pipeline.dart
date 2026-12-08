@@ -110,9 +110,7 @@ Map<String, Object?> packageReceipt(Map<AndroidAbi, String> fingerprints) {
   ];
   return {
     'package_abis': [for (final abi in abis) abi.name],
-    'host_fingerprints': {
-      for (final abi in abis) abi.name: fingerprints[abi],
-    },
+    'host_fingerprints': {for (final abi in abis) abi.name: fingerprints[abi]},
   };
 }
 
@@ -237,9 +235,8 @@ class BuildRequest {
           ? abis.isNotEmpty &&
                 abis.first.name == hostPolicy.fields['abi'] &&
                 canonical.length == abis.length &&
-                [
-                  for (var i = 0; i < abis.length; i++) canonical[i] == abis[i],
-                ].every((same) => same)
+                [for (var i = 0; i < abis.length; i++) canonical[i] == abis[i]]
+                    .every((same) => same)
           : abis.isEmpty,
       'BUILD_CONFIG_INVALID',
       platform == 'android'
@@ -248,7 +245,7 @@ class BuildRequest {
                 'first that of its host policy.'
           : 'An iOS build has no Android ABIs.',
     );
-    await rejectLinks(output);
+    await rejectLinks(output, what: 'Output path');
     require(
       !await FileSystemEntity.isDirectory(output) &&
           !await File(output).exists(),
@@ -328,7 +325,11 @@ class BuildPipeline {
   Future<Map<String, dynamic>> build(BuildRequest request) async {
     await request.validate();
     _requireOutsideSdk(request.output);
-    final work = await RunWork.create(p.join(cache, 'builds/run'));
+    // The build command holds the cache lock: no other build is alive.
+    final work = await RunWork.create(
+      p.join(cache, 'builds', 'run'),
+      exclusive: true,
+    );
     require(
       !work.contains(',') && !work.contains('\n'),
       'BUILD_CONFIG_INVALID',
@@ -594,6 +595,7 @@ class BuildPipeline {
       // The latter has its own fingerprint/APK binding, not a source-file input
       // that the unchanged application must reproduce when preparing a patch.
       final sourceInputs = await packageInputs(packages, application: package);
+      final pluginDigests = await pluginSources(packages);
       final hostTrust = ios
           ? {
               hosts.single.abi: await writeIosHostTrust(
@@ -616,12 +618,9 @@ class BuildPipeline {
             };
       final target = await writeBootstrapEntry(
         workspace.resolution,
-        bootstrapSource(
-          package,
-          request.target.substring(4),
-          {for (final host in hosts) host.abi: host.identity},
-          request.publicKey,
-        ),
+        bootstrapSource(package, request.target.substring(4), {
+          for (final host in hosts) host.abi: host.identity,
+        }, request.publicKey),
       );
       phase = 'runtime-dependency';
       await addRuntimeDependency(
@@ -686,16 +685,18 @@ class BuildPipeline {
                 apk,
                 {for (final host in hosts) host.android!: host.dir},
                 request,
-                {
-                  for (final host in hosts)
-                    host.android!: hostTrust[host.abi]!,
-                },
+                {for (final host in hosts) host.android!: hostTrust[host.abi]!},
               )).entries)
                 info.key.name: info.value,
             };
       final packageKeys = packageReceipt({
         for (final host in hosts) ?host.android: host.identity,
       });
+      final buildInputs = hostBuildInputs(
+        hosts.map((host) => host.abi),
+        inputs,
+        pluginDigests,
+      );
       final receipts = <String, Map<String, dynamic>>{};
       for (final host in hosts) {
         final dir = host.dir;
@@ -734,7 +735,7 @@ class BuildPipeline {
           'package_inputs': sourceInputs,
           'pinned_packages': pins.pinned,
           'off_platform_packages': pins.offPlatform.toList()..sort(),
-          'build_inputs': inputs.toJson(),
+          'build_inputs': buildInputs[host.abi],
           ..._built(request),
           'build_host': {'os': sdk.host.os, 'arch': sdk.host.arch},
           'crlf_dart_sources': crlf,
@@ -806,7 +807,11 @@ class BuildPipeline {
       'Host policy strategy is not so.',
     );
     _requireOutsideSdk(request.output);
-    final work = await RunWork.create(p.join(cache, 'builds/run'));
+    // The build command holds the cache lock: no other build is alive.
+    final work = await RunWork.create(
+      p.join(cache, 'builds', 'run'),
+      exclusive: true,
+    );
     final workspace = BuildWorkspace(await RunWork.soProject(cache));
     var phase = 'prepare';
     final run = runner(work, () => phase);
@@ -871,6 +876,7 @@ class BuildPipeline {
         request.target.substring(4),
       );
       final sourceInputs = await packageInputs(packages, application: package);
+      final pluginDigests = await pluginSources(packages);
       final hostTrust = await writeHostTrust(
         project,
         {for (final host in hosts) host.android!: host.dir},
@@ -904,6 +910,11 @@ class BuildPipeline {
         request,
         hostTrust,
       );
+      // What tells a patch's rebuild of the same sources from a change:
+      // libapp.so cannot, as it names the directory of its build. One
+      // Flutter assemble compiles one kernel for every ABI of the package,
+      // so each ABI's receipt records the same digest.
+      final sources = await dartSourcesDigest(project, packages);
       final virtual = await VirtualPackages.write(packages, [
         p.absolute(work),
         p.absolute(cache),
@@ -911,6 +922,12 @@ class BuildPipeline {
       final packageKeys = packageReceipt({
         for (final host in hosts) host.android!: host.identity,
       });
+      final buildInputs = hostBuildInputs(
+        hosts.map((host) => host.abi),
+        inputs,
+        pluginDigests,
+        dartSources: sources,
+      );
       final receipts = <AndroidAbi, Map<String, dynamic>>{};
       for (final host in hosts) {
         await File(virtual.path).copy(p.join(host.dir, 'package_config.json'));
@@ -918,7 +935,7 @@ class BuildPipeline {
           ...apkInfo[host.android!]!,
           'public_key': request.publicKey,
           'package_inputs': sourceInputs,
-          'build_inputs': inputs.toJson(),
+          'build_inputs': buildInputs[host.abi],
           ..._built(request),
           'build_host': {'os': sdk.host.os, 'arch': sdk.host.arch},
           'crlf_dart_sources': crlf,
@@ -976,19 +993,29 @@ class BuildPipeline {
     'Output cannot be inside the selected SDK.',
   );
 
-  /// Runs one build step, logged under [work] as `<n>-<phase>.log`.
-  StepRunner runner(String work, String Function() phase) {
+  /// Runs one build step, logged under [work] as `<n>-<phase>.log`. With
+  /// [compile], a step that fails on Dart errors fails with that code
+  /// ([stepFailure]): a patch's `PATCH_COMPILE_FAILED`; with [asset], one
+  /// that finds a declared asset missing: a patch's `PATCH_ASSET_INVALID`.
+  StepRunner runner(
+    String work,
+    String Function() phase, {
+    String? compile,
+    String? asset,
+  }) {
     var index = 0;
     return (executable, args, {cwd, env}) async {
+      progress(phase());
       // A real app's first Gradle or Xcode build (dependency downloads) can
       // take far longer than a cached one.
+      final log = p.join(work, '${index++}-${phase()}.log');
       final result = await commands.runResult(
         executable,
         args,
         cwd: cwd,
         extraEnvironment: env,
         timeout: const Duration(hours: 2),
-        logPath: p.join(work, '${index++}-${phase()}.log'),
+        logPath: log,
       );
       if (result.exitCode != 0) {
         final icons = dynamicIconFailure(
@@ -996,7 +1023,17 @@ class BuildPipeline {
           evidence: work,
           project: cwd,
         );
-        throw icons ?? stepFailure('BUILD_STEP_FAILED', phase(), result, work);
+        throw icons ??
+            stepFailure(
+              'BUILD_STEP_FAILED',
+              phase(),
+              result,
+              work,
+              compile: compile,
+              asset: asset,
+              project: cwd,
+              log: log,
+            );
       }
       return result.stdout;
     };
@@ -1228,7 +1265,7 @@ class BuildPipeline {
   }
 
   Future<void> _recordFailure(String work, String phase, Object error) =>
-      writeObject(p.join(work, 'failure.json'), {
+      RunWork.fail(work, {
         'phase': phase,
         'error': error is Failure ? error.code : error.runtimeType.toString(),
         if (error is Failure) 'message': error.message,
@@ -1244,6 +1281,26 @@ typedef StepRunner = Future<String> Function(
 
 /// One host of a build's package: its policy, fingerprint, the directory
 /// its baseline or release is put together in, and its engine release.
+/// The `build_inputs` each host's receipt records, by release ABI
+/// ([abis]): the build's [inputs], the files of its local plugins
+/// ([plugins], from `pluginSources`) and, for an SO build, the digest of the
+/// Dart sources it compiled ([dartSources], from [dartSourcesDigest]). One
+/// build makes every host of a package from one compile, so every ABI
+/// records the same, and a patch of any of them compares them.
+Map<String, Map<String, dynamic>> hostBuildInputs(
+  Iterable<String> abis,
+  BuildInputs inputs,
+  Map<String, Object> plugins, {
+  String? dartSources,
+}) => {
+  for (final abi in abis)
+    abi: {
+      ...inputs.toJson(),
+      dartSourcesKey: ?dartSources,
+      pluginSourcesKey: plugins,
+    },
+};
+
 class _Host {
   final HostPolicy policy;
   final String identity, dir;

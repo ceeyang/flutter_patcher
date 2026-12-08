@@ -145,6 +145,78 @@ void main() {
     expect(PatchHeader.parse(stored()).seq, 6);
   });
 
+  test(
+    'files published within one second are numbered one after another',
+    () async {
+      final seqs = <int>[];
+      for (final code in ['a', 'b', 'a2', 'b2']) {
+        final result = await publish([
+          '--patch',
+          await output(code: code),
+          '--yes',
+        ]);
+        expect(result['status'], 'published');
+        seqs.add(result['seq'] as int);
+        expect(PatchHeader.parse(stored()).seq, seqs.last);
+      }
+      // Only ever up: it is what a device refuses older files by.
+      for (var i = 1; i < seqs.length; i++) {
+        expect(seqs[i], greaterThan(seqs[i - 1]));
+      }
+    },
+  );
+
+  test('a store a little ahead of the clock is followed; one far ahead is a '
+      'clock to check', () async {
+    int now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    // As after a burst of publications, or from a computer whose clock is
+    // some seconds fast.
+    final near = now() + sequenceSlack - 20;
+    await publish([
+      '--patch',
+      await output(code: 'a'),
+      '--yes',
+      '--seq',
+      '$near',
+    ]);
+    final next = await publish(['--patch', await output(code: 'b'), '--yes']);
+    expect(next['status'], 'published');
+    expect(next['seq'], near + 1);
+    // The preview names the number the file would get.
+    expect(
+      (await publish(['--patch', await output(code: 'c')]))['seq'],
+      near + 2,
+    );
+    // Hours ahead is no burst: this clock, or the one that published, is
+    // wrong, and following it would number files from the future for good.
+    final far = now() + 3 * 3600;
+    await publish([
+      '--patch',
+      await output(code: 'd'),
+      '--yes',
+      '--seq',
+      '$far',
+    ]);
+    await expectLater(
+      publish(['--patch', await output(code: 'e'), '--yes']),
+      throwsA(
+        isA<Failure>()
+            .having((f) => f.code, 'code', 'PUBLISH_SEQUENCE_CONFLICT')
+            .having(
+              (f) => f.message,
+              'message',
+              allOf(contains('clock'), contains('--seq ${far + 1}')),
+            ),
+      ),
+    );
+    expect(PatchHeader.parse(stored()).seq, far);
+    // A sequence that was asked for is never moved.
+    await expectLater(
+      publish(['--patch', await output(code: 'f'), '--yes', '--seq', '$far']),
+      fails('PUBLISH_SEQUENCE_CONFLICT'),
+    );
+  });
+
   test('refuses a sequence outside 1 to 4294967295', () async {
     for (final seq in ['0', '4294967296', 'x']) {
       await expectLater(
@@ -257,9 +329,8 @@ void main() {
         '${1000 + outputs++}',
       );
       for (final abi in ['arm64-v8a', 'armeabi-v7a']) {
-        final work = await Directory(
-          p.join(root.path, 'work-$outputs-$abi'),
-        ).create();
+        final work = await Directory(p.join(root.path, 'work-$outputs-$abi'))
+            .create();
         final module = File(p.join(work.path, 'module.bc'))
           ..writeAsStringSync('code $abi');
         final draft = await packPatch(
@@ -337,6 +408,55 @@ void main() {
       expect(PatchHeader.parse(v7a.readAsBytesSync()).seq, 10);
     });
 
+    test('numbers every ABI\'s file the same, after the newest of them in '
+        'the store', () async {
+      int now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      Future<void> put(String abi, int seq) async {
+        final module = File(p.join(root.path, 'stored-$abi-$seq.bc'))
+          ..writeAsStringSync('stored $seq');
+        final draft = await packPatch(
+          kind: 'bytecode',
+          code: module.path,
+          metadata: {
+            'fingerprint': fingerprint,
+            'module_id': 9,
+            'tier': 'lean',
+          },
+        );
+        File(p.join(store, '7-$abi.fptc'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(await sealPatch(draft, seq: seq));
+      }
+
+      List<int> seqs() => [
+        for (final abi in ['arm64-v8a', 'armeabi-v7a'])
+          PatchHeader.parse(
+            File(p.join(store, '7-$abi.fptc')).readAsBytesSync(),
+          ).seq,
+      ];
+      // One ABI's file numbered a little ahead: both follow it.
+      final near = now() + sequenceSlack - 20;
+      await put('armeabi-v7a', near);
+      final result = await publish(['--patch', await fatOutput(), '--yes']);
+      expect(result['status'], 'published');
+      for (final each in (result['publications'] as Map).values) {
+        expect((each as Map)['seq'], near + 1);
+      }
+      expect(seqs(), [near + 1, near + 1]);
+      // One far ahead is a clock to check, and nothing is written.
+      final far = now() + 3 * 3600;
+      await put('arm64-v8a', far);
+      await expectLater(
+        publish(['--patch', await fatOutput(), '--yes']),
+        throwsA(
+          isA<Failure>()
+              .having((f) => f.code, 'code', 'PUBLISH_SEQUENCE_CONFLICT')
+              .having((f) => f.message, 'message', startsWith('arm64-v8a: ')),
+        ),
+      );
+      expect(seqs(), [far, near + 1]);
+    });
+
     test('asks once for every file, and writes none on no', () async {
       final dir = await fatOutput();
       final questions = <String>[];
@@ -359,7 +479,10 @@ void main() {
       expect(questions.single, contains('7-arm64-v8a.fptc'));
       expect(questions.single, contains('7-armeabi-v7a.fptc'));
       expect(previewed['status'], 'preview');
-      expect(Directory(store).existsSync() && Directory(store).listSync().isNotEmpty, isFalse);
+      expect(
+        Directory(store).existsSync() && Directory(store).listSync().isNotEmpty,
+        isFalse,
+      );
       questions.clear();
       final published = await ask(true);
       expect(questions, hasLength(1));
@@ -384,53 +507,45 @@ void main() {
           return false;
         },
       );
-      expect(questions, [
-        'Publish $name as 5 to ${Uri.directory(store)}?',
-      ]);
+      expect(questions, ['Publish $name as 5 to ${Uri.directory(store)}?']);
     });
 
-    test(
-      'one host without its key here fails as a host alone does, and '
-      'publishes nothing',
-      () async {
-        final bundle = KeyBundle.generate();
-        final dir = await fatOutput(keys: {'armeabi-v7a': bundle.publicKey});
-        // Alone, that host fails with this code.
-        final alone = await output(patchKey: bundle.publicKey);
-        Object? single;
-        try {
-          await publish(['--patch', alone, '--yes']);
-        } on Failure catch (e) {
-          single = e.code;
-        }
-        expect(single, isNotNull);
-        await expectLater(
-          publish(['--patch', dir, '--yes']),
-          throwsA(
-            isA<Failure>()
-                .having((f) => f.code, 'code', single)
-                .having((f) => f.message, 'message', contains('armeabi-v7a')),
-          ),
-        );
-        expect(File(p.join(store, '7-arm64-v8a.fptc')).existsSync(), isFalse);
-        expect(
-          File(p.join(store, '7-armeabi-v7a.fptc')).existsSync(),
-          isFalse,
-        );
-        final keyFile = p.join(root.path, 'key.json');
-        File(keyFile).writeAsStringSync(bundle.encode());
-        final result = await publish([
-          '--patch',
-          dir,
-          '--yes',
-          '--key-file',
-          keyFile,
-        ]);
-        final each = result['publications'] as Map;
-        expect((each['arm64-v8a'] as Map)['signed'], isFalse);
-        expect((each['armeabi-v7a'] as Map)['signed'], isTrue);
-      },
-    );
+    test('one host without its key here fails as a host alone does, and '
+        'publishes nothing', () async {
+      final bundle = KeyBundle.generate();
+      final dir = await fatOutput(keys: {'armeabi-v7a': bundle.publicKey});
+      // Alone, that host fails with this code.
+      final alone = await output(patchKey: bundle.publicKey);
+      Object? single;
+      try {
+        await publish(['--patch', alone, '--yes']);
+      } on Failure catch (e) {
+        single = e.code;
+      }
+      expect(single, isNotNull);
+      await expectLater(
+        publish(['--patch', dir, '--yes']),
+        throwsA(
+          isA<Failure>()
+              .having((f) => f.code, 'code', single)
+              .having((f) => f.message, 'message', contains('armeabi-v7a')),
+        ),
+      );
+      expect(File(p.join(store, '7-arm64-v8a.fptc')).existsSync(), isFalse);
+      expect(File(p.join(store, '7-armeabi-v7a.fptc')).existsSync(), isFalse);
+      final keyFile = p.join(root.path, 'key.json');
+      File(keyFile).writeAsStringSync(bundle.encode());
+      final result = await publish([
+        '--patch',
+        dir,
+        '--yes',
+        '--key-file',
+        keyFile,
+      ]);
+      final each = result['publications'] as Map;
+      expect((each['arm64-v8a'] as Map)['signed'], isFalse);
+      expect((each['armeabi-v7a'] as Map)['signed'], isTrue);
+    });
   });
 
   test('a store file of that name that is not a patch file is named', () async {
@@ -516,6 +631,42 @@ void main() {
         [report['command'], report['status'], report['signed']],
         ['publish', 'published', true],
       );
+    });
+
+    test('previews when standard input is the null device', () async {
+      // Windows calls NUL a terminal; reading it fails.
+      final dir = await output();
+      final command = [
+        dartVm,
+        p.absolute('bin/flutter_patcher.dart'),
+        'publish',
+        '--project',
+        project,
+        '--patch',
+        dir,
+        '--seq',
+        '5',
+      ];
+      final ProcessResult result;
+      if (Platform.isWindows) {
+        final script = File(p.join(root.path, 'publish.cmd'))
+          ..writeAsStringSync('@"${command.join('" "')}" < NUL\r\n');
+        result = await Process.run('cmd.exe', ['/c', 'call', script.path]);
+      } else {
+        result = await Process.run('sh', [
+          '-c',
+          r'"$0" "$@" < /dev/null',
+          ...command,
+        ]);
+      }
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+      expect(result.stderr, isNot(contains('PUBLISH_FAILED')));
+      // Linux calls /dev/null, a character device, a terminal too: no one
+      // can answer there, so nothing is asked.
+      expect(result.stderr, isNot(contains('[y/N]')));
+      final report = jsonDecode(result.stdout as String) as Map;
+      expect([report['status'], report['seq']], ['preview', 5]);
+      expect(File(p.join(store, name)).existsSync(), isFalse);
     });
 
     test('removed commands and options are unknown', () async {

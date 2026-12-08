@@ -26,16 +26,16 @@ ArgParser initOptions() => ArgParser()
 Future<int> initCommand(ArgResults args) async {
   require(args.rest.isEmpty, 'USAGE_ERROR', 'Use init [--project <dir>].');
   requireSupportedHost();
-  final project = p.absolute(
-    args['project'] as String? ?? Directory.current.path,
+  final project = p.normalize(
+    p.absolute(args['project'] as String? ?? Directory.current.path),
   );
   require(
     await File(p.join(project, 'pubspec.yaml')).exists(),
     'CONFIG_INVALID',
     'No pubspec.yaml in $project; run init in the root of the Flutter app.',
   );
-  final created = await (await ProjectConfig.load(project)).create();
   var config = await ProjectConfig.load(project);
+  var created = false;
   String? keyStore;
   if (config.patchKey == null) {
     final legacy = p.join(project, 'flutter_patcher_keys');
@@ -45,8 +45,11 @@ Future<int> initCommand(ArgResults args) async {
       'This project has keys in $legacy; move them to the key store with '
           '`flutter_patcher keys import flutter_patcher_keys`.',
     );
+    // The key is stored first: a key store init cannot use leaves the
+    // project as it was, not with a settings file that names no key.
     final bundle = KeyBundle.generate();
     keyStore = await saveKeyStore(bundle);
+    created = !await File(config.path).exists();
     await config.writeTrust(bundle.publicKey);
     config = await ProjectConfig.load(project);
   }

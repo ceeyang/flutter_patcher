@@ -61,6 +61,25 @@ Future<Uint8List> sealOutputFile(
 /// time in seconds.
 int sequenceNow() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
+/// How many seconds ahead of this computer's clock the store's file may be
+/// numbered for [nextSequence] to follow it. Files published within one
+/// second, one after another, each take the next number, and two computers
+/// that publish are rarely more than seconds apart; a minute covers both.
+/// Further ahead it is a clock that is wrong, and following it would number
+/// every later file from the future.
+const sequenceSlack = 60;
+
+/// The sequence of a file published at [now] ([sequenceNow]) over the
+/// store's file numbered [stored] (null when it holds none): the time, or
+/// the number after [stored] when that is the time or up to [sequenceSlack]
+/// seconds ahead of it. Null when [stored] is further ahead: a clock to
+/// check. Never at or below [stored]: a device takes only a file numbered
+/// above the last one it took.
+int? nextSequence(int now, int? stored) {
+  if (stored == null || stored < now) return now;
+  return stored - now <= sequenceSlack ? stored + 1 : null;
+}
+
 void checkSeq(int seq) => require(
   seq > 0 && seq <= 0xffffffff,
   'PUBLISH_SEQUENCE_CONFLICT',

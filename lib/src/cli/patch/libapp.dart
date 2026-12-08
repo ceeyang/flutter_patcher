@@ -8,6 +8,7 @@ import '../baseline/manifest.dart';
 import '../build/bootstrap.dart';
 import '../build/defines.dart';
 import '../build/host_policy.dart';
+import '../build/outputs.dart';
 import '../build/pipeline.dart';
 import '../build/runtime_package.dart';
 import '../sdk/abis.dart';
@@ -26,6 +27,12 @@ class SoRebuild {
 
   /// Where the rebuild's build put the symbols of an obfuscated package.
   String get symbols => p.join(dir, 'symbols');
+
+  /// The digest of the Dart sources the rebuild compiled
+  /// ([dartSourcesDigest]), read from its project copy right after the
+  /// build: the next patch replaces that copy, and with it the depfile.
+  /// Null when the build left no depfile to read.
+  String? sources;
 
   /// The rebuilt package: [build]'s on the first call, the same one after.
   /// A build that failed is tried again.
@@ -183,7 +190,12 @@ class LibappProducer implements CodeProducer {
   @override
   Future<PatchCode> produce() async {
     final req = run.req, work = run.work, receipt = run.receipt;
-    final step = builder.runner(work, () => run.phase);
+    final step = builder.runner(
+      work,
+      () => run.phase,
+      compile: 'PATCH_COMPILE_FAILED',
+      asset: 'PATCH_ASSET_INVALID',
+    );
     run.phase = 'apk';
     final abi = AndroidAbi.of(policy.fields['abi']!);
     // Each host of the package has the slot's policy with its own ABI, as
@@ -217,8 +229,10 @@ class LibappProducer implements CodeProducer {
     );
     final rebuild = _p.rebuilds.of(package);
     final apk = await rebuild.apk(() async {
+      // Where the host's build wrote it: under the directory pub resolves
+      // the project from, which is above a workspace member.
       final target = await writeBootstrapEntry(
-        run.project,
+        p.dirname(p.dirname(run.config)),
         bootstrapSource(
           run.app,
           run.target.substring(4),
@@ -238,25 +252,25 @@ class LibappProducer implements CodeProducer {
         const [],
         run.inputs,
       );
+      rebuild.sources = await dartSourcesDigest(run.project, run.config);
       if (run.inputs.obfuscate) {
-        await copySymbols(
-          BuildInputs.symbolsDir(run.project),
-          rebuild.symbols,
-        );
+        await copySymbols(BuildInputs.symbolsDir(run.project), rebuild.symbols);
       }
       return built;
     });
     run.phase = 'verify-apk';
-    final info = (await builder.verifyPackage(
-      apk,
-      dirs,
-      request,
-      trust,
-    ))[abi]!;
-    if (info['libapp_sha256'] != receipt['libapp_sha256']) {
+    final info = (await builder.verifyPackage(apk, dirs, request, trust))[abi]!;
+    // Equal bytes are the host's code. Different bytes are too when the
+    // rebuild compiled the host's own sources with the host's own defines:
+    // libapp.so names the directory it was built in, so another user, cache
+    // or computer never rebuilds the same bytes. Every host of the package
+    // recorded the digest of the one compile that built them all.
+    if (info['libapp_sha256'] != receipt['libapp_sha256'] &&
+        !(run.patch.report == null &&
+            recordedDartSources(receipt, rebuild.sources))) {
       run.facts.changed.add('libapp.so');
     }
-    run.phase = 'resources';
+    run.phase = 'bundle';
     final bundle = p.join(work, 'flutter_assets');
     const prefix = 'assets/flutter_assets/';
     for (final file in ZipDecoder().decodeBytes(

@@ -12,8 +12,28 @@ import 'android.dart';
 import 'artifacts.dart';
 import 'host.dart';
 
+/// The Flutter SDK a command uses: [requested] (`--flutter-sdk`), which
+/// must be a directory with `bin/flutter`, or the one on PATH.
 String findFlutter(String? requested) {
-  if (requested != null) return p.absolute(requested);
+  if (requested != null) {
+    final root = p.normalize(p.absolute(requested));
+    require(
+      Directory(root).existsSync(),
+      'FLUTTER_NOT_FOUND',
+      'No Flutter SDK at $root (--flutter-sdk): the directory does not '
+          'exist.',
+    );
+    require(
+      [
+        'flutter',
+        'flutter.bat',
+      ].any((name) => File(p.join(root, 'bin', name)).existsSync()),
+      'FLUTTER_NOT_FOUND',
+      'No Flutter SDK at $root (--flutter-sdk): it has no bin/flutter. '
+          'Pass the directory that holds bin/flutter.',
+    );
+    return root;
+  }
   for (final directory in (Platform.environment['PATH'] ?? '').split(
     Platform.isWindows ? ';' : ':',
   )) {

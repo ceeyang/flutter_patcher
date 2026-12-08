@@ -25,6 +25,33 @@ enum PatchStage {
   result,
 }
 
+/// How a native plugin differs from the release, file by file.
+class PluginChange {
+  /// The files that differ, by POSIX path from the plugin's root, sorted;
+  /// one new or gone since the release marked `(added)` or `(removed)`.
+  final List<String> files = [];
+
+  /// For each of them both sides have: the SHA-256 the release recorded,
+  /// what a file differing only in line endings is told by.
+  final Map<String, String> recorded = {};
+
+  /// Something no file names differs too: the plugin's declaration or
+  /// version, or the one digest a plugin from the pub cache is recorded by.
+  bool other = false;
+
+  /// Of [files], those that differ from the release only in line endings.
+  List<String> lineEndings = const [];
+
+  /// [files] that really changed.
+  List<String> get real => [
+    for (final file in files)
+      if (!lineEndings.contains(file)) file,
+  ];
+
+  /// Whether line endings are all that differs.
+  bool get onlyLineEndings => !other && files.isNotEmpty && real.isEmpty;
+}
+
 /// What the pipeline has learned about a patch; rules read it.
 class PatchFacts {
   PatchFacts(this.strategy, this.platform, this.evidence);
@@ -36,11 +63,22 @@ class PatchFacts {
   /// The application's own native files changed since the release.
   bool appNativeChanged = false;
 
+  /// Those files, one new or gone since the release marked `(added)` or
+  /// `(removed)`.
+  List<String> appNativeFiles = const [];
+
   /// When every change to them is only CRLF against LF: those files.
   List<String> lineEndingChanges = const [];
 
   /// Dependencies whose native capability or native files changed.
   final List<String> nativeDependencies = [];
+
+  /// Of those, the ones new since the release (`added`) or gone (`removed`).
+  final Map<String, String> nativeDependencyChange = {};
+
+  /// Of the changed plugins of a release that recorded their sources file
+  /// by file: how each differs.
+  final Map<String, PluginChange> pluginChanges = {};
 
   /// Plugins whose Dart sources changed (bytecode).
   final List<String> changedPlugins = [];
@@ -65,6 +103,19 @@ class PatchFacts {
 
   /// Asset keys the patch carries, and those the release has but it lacks.
   List<String> assets = const [], deletedAssets = const [];
+
+  /// Of [assets], those whose bytes differ from the host's only in line
+  /// endings (CRLF/LF); and whether no carried asset differs otherwise.
+  List<String> assetLineEndings = const [];
+  bool assetsOnlyLineEndings = false;
+
+  /// Of [changed], the Dart libraries whose files differ from the release
+  /// only in line endings (CRLF/LF), as a checkout with another
+  /// `core.autocrlf` leaves them (bytecode).
+  List<String> dartLineEndings = const [];
+
+  /// The patch was given the assets to carry (`--assets`).
+  bool assetsRequested = false;
 
   /// The defines the patch changes or adds, and the libraries reading each.
   Map<String, List<String>> defineReaders = const {};
@@ -106,6 +157,155 @@ String _list(Iterable<String> items, {int limit = 5}) {
   final all = items.toList();
   final more = all.length > limit ? ' (+${all.length - limit} more)' : '';
   return '${all.take(limit).join(', ')}$more';
+}
+
+/// The native dependencies of [f] by how each differs from the release:
+/// `added: a, b; changed: c (android/x.kt)`, with the files that really
+/// changed where the release recorded them; [skip] are left out.
+String _nativeDependencies(PatchFacts f, {Set<String> skip = const {}}) {
+  List<String> of(String kind) =>
+      f.nativeDependencies
+          .where(
+            (name) =>
+                !skip.contains(name) &&
+                (f.nativeDependencyChange[name] ?? 'changed') == kind,
+          )
+          .toList()
+        ..sort();
+  String named(String name) {
+    final real = f.pluginChanges[name]?.real ?? const [];
+    return real.isEmpty ? name : '$name (${_list(real)})';
+  }
+
+  return [
+    for (final kind in const ['added', 'removed', 'changed'])
+      if (of(kind) case final names when names.isNotEmpty)
+        '$kind: ${_list(names.map(named), limit: 10)}',
+  ].join('; ');
+}
+
+/// Why native plugins refuse a patch, as [_appNative] says it of the
+/// application's own native files: the plugins that really changed, with
+/// their files, and apart from them the files that differ only in line
+/// endings, as `<plugin>/<path>`.
+String _pluginNative(PatchFacts f) {
+  final names = f.nativeDependencies.toSet();
+  final crlf = [
+    for (final e in f.pluginChanges.entries)
+      if (names.contains(e.key))
+        for (final file in e.value.lineEndings) '${e.key}/$file',
+  ]..sort();
+  final changed = _nativeDependencies(
+    f,
+    skip: {
+      for (final e in f.pluginChanges.entries)
+        if (e.value.onlyLineEndings) e.key,
+    },
+  );
+  if (crlf.isEmpty) return 'Native plugin/build hook $changed';
+  final lineEndings =
+      'differ from the release only in line endings (CRLF/LF): '
+      '${_list(crlf)}';
+  if (changed.isEmpty) {
+    return 'Native plugin files $lineEndings. Check out the sources with the '
+        'line endings the host was built from (git core.autocrlf), then '
+        'patch again.';
+  }
+  return 'Native plugin/build hook $changed; rebuild host. Others '
+      '$lineEndings; check them out with the line endings the host was built '
+      'from (git core.autocrlf).';
+}
+
+/// Why the application's own native files refuse a patch: the files really
+/// changed (added, removed or edited), and apart from them those that
+/// differ only in line endings, with how to check them out as built.
+String _appNative(PatchFacts f) {
+  final crlf = f.lineEndingChanges.toSet();
+  final real = [
+    for (final file in f.appNativeFiles)
+      if (!crlf.contains(file)) file,
+  ];
+  if (crlf.isEmpty) {
+    return 'Application native sources changed'
+        '${real.isEmpty ? '' : ': ${_list(real, limit: 10)}'}; rebuild host';
+  }
+  final lineEndings =
+      'differ from the release only in line endings (CRLF/LF): '
+      '${_list(f.lineEndingChanges)}';
+  if (real.isEmpty) {
+    return 'Application native files $lineEndings. Check out the sources '
+        'with the line endings the host was built from (git core.autocrlf), '
+        'then patch again.';
+  }
+  return 'Application native sources changed: ${_list(real, limit: 10)}; '
+      'rebuild host. Others $lineEndings; check them out with the line '
+      'endings the host was built from (git core.autocrlf).';
+}
+
+/// `differ from the release only in line endings (CRLF/LF): <assets>`.
+String _assetLineEndings(PatchFacts f) =>
+    'differ from the release only in line endings (CRLF/LF): '
+    '${_list(f.assetLineEndings, limit: 10)}';
+
+/// The changed libraries of package [name] in [f], when each of them
+/// differs from the release only in line endings; otherwise none.
+List<String> _onlyLineEndingsOf(PatchFacts f, String name) {
+  final files = [
+    for (final c in f.changed)
+      if (c.startsWith('package:$name/')) c,
+  ];
+  return files.isNotEmpty && files.every(f.dartLineEndings.contains)
+      ? files
+      : const [];
+}
+
+/// Why plugins whose Dart sources changed refuse a bytecode patch: those
+/// really changed, and apart from them the files of those whose Dart
+/// sources differ only in line endings.
+String _changedPlugins(PatchFacts f) {
+  final names = f.changedPlugins.toList()..sort();
+  final crlf = [for (final name in names) ..._onlyLineEndingsOf(f, name)];
+  final real = [
+    for (final name in names)
+      if (_onlyLineEndingsOf(f, name).isEmpty) name,
+  ];
+  final changed =
+      'Native plugin changes require a new host release: '
+      '${_list(real, limit: 10)}';
+  if (crlf.isEmpty) return changed;
+  final lineEndings =
+      'differ from the release only in line endings (CRLF/LF): '
+      '${_list(crlf)}';
+  if (real.isEmpty) {
+    return 'Native plugin Dart sources $lineEndings. Check out the sources '
+        'with the line endings the host was built from (git core.autocrlf), '
+        'then patch again.';
+  }
+  return '$changed. Others $lineEndings; check them out with the line '
+      'endings the host was built from (git core.autocrlf).';
+}
+
+/// A checkout with other line endings than the host's is all that differs:
+/// why that is no change, naming the Dart sources and assets it changed.
+String _onlyLineEndings(PatchFacts f, {required bool assets}) {
+  const fix =
+      'Check out the sources with the line endings the host was built from '
+      '(git core.autocrlf), then patch again';
+  const named = 'name them with --assets.';
+  const none = 'No Dart, dependency or resource changes detected, but';
+  if (f.dartLineEndings.isEmpty) {
+    return '$none assets ${_assetLineEndings(f)}. $fix; to ship them with '
+        'these line endings, $named';
+  }
+  final dart = _list(f.dartLineEndings);
+  if (!assets) {
+    return '$none Dart sources differ from the release only in line endings '
+        '(CRLF/LF): $dart. $fix.';
+  }
+  return '$none Dart sources ($dart) and assets '
+      '(${_list(f.assetLineEndings, limit: 10)}) differ from the release '
+      'only in line endings (CRLF/LF). $fix; to ship the assets with these '
+      'line endings, $named';
 }
 
 /// The library URI of the file at [site].
@@ -150,17 +350,11 @@ final patchRules = <PatchRule>[
     'PATCH_NATIVE_CHANGE',
     PatchStage.inputs,
     (f) => [
-      if (f.appNativeChanged)
-        f.lineEndingChanges.isEmpty
-            ? 'Application native sources changed; rebuild host'
-            : 'Application native files differ from the release only in '
-                  'line endings (CRLF/LF): ${_list(f.lineEndingChanges)}. '
-                  'Check out the sources with the line endings the host was '
-                  'built from (git core.autocrlf), then patch again.',
-      for (final name in f.nativeDependencies)
-        'Native plugin/build hook changed: $name',
-      for (final name in f.changedPlugins)
-        'Native plugin changes require a new host release: $name',
+      if (f.appNativeChanged) _appNative(f),
+      // One message names them all: only the first finding is reported,
+      // and one dependency added brings several native packages.
+      if (f.nativeDependencies.isNotEmpty) _pluginNative(f),
+      if (f.changedPlugins.isNotEmpty) _changedPlugins(f),
       if (f.newlyPinned.isNotEmpty)
         'Packages with native capability, or reached from one, are new '
             'since the release and need a new host release: '
@@ -172,10 +366,16 @@ final patchRules = <PatchRule>[
     PatchStage.inputs,
     (f) => [
       for (final e in f.changedPinned.entries)
-        '${e.key} stays in the host (${e.value.why}), so a patch cannot '
-            'change it; a new host release can. To keep the release\'s copy'
-            '${e.value.version == null ? '' : ', add to pubspec.yaml:\n'
-                      'dependency_overrides:\n  ${e.key}: ${e.value.version}'}',
+        if (_onlyLineEndingsOf(f, e.key) case final crlf when crlf.isNotEmpty)
+          '${e.key} stays in the host (${e.value.why}), and its Dart sources '
+              'differ from the release only in line endings (CRLF/LF): '
+              '${_list(crlf)}. Check out the sources with the line endings '
+              'the host was built from (git core.autocrlf), then patch again.'
+        else
+          '${e.key} stays in the host (${e.value.why}), so a patch cannot '
+              'change it; a new host release can. To keep the release\'s copy'
+              '${e.value.version == null ? '' : ', add to pubspec.yaml:\n'
+                        'dependency_overrides:\n  ${e.key}: ${e.value.version}'}',
     ],
     strategies: const {'bytecode'},
   ),
@@ -224,6 +424,27 @@ final patchRules = <PatchRule>[
         'Resource deletion requires a new host: $key',
     ],
   ),
+  // A checkout with other line endings than the host's (git core.autocrlf)
+  // changes the bytes of its text assets and Dart sources. Carried, assets
+  // change what the app reads, and a Dart line break escaped in a string
+  // keeps its CR, so they are not ignored; alone they are no change anyone
+  // made, unless the patch was asked for the assets (--assets).
+  PatchRule('PATCH_NO_CHANGES', PatchStage.resources, (f) {
+    final dart = f.dartLineEndings.toSet();
+    final assets = f.assetsOnlyLineEndings && !f.assetsRequested;
+    if (f.changed.isEmpty ||
+        !f.changed.every(
+          (c) => dart.contains(c) || (assets && c.startsWith('asset:')),
+        )) {
+      return const [];
+    }
+    return [
+      _onlyLineEndings(
+        f,
+        assets: assets && f.changed.any((c) => c.startsWith('asset:')),
+      ),
+    ];
+  }),
   // The engine installs patch assets in front of the app bundle; under an
   // engine without that capability every boot of this patch would fail.
   PatchRule(
@@ -293,6 +514,34 @@ final patchRules = <PatchRule>[
           'assets, not this patch: ${_list(sites)}',
     ];
   }, reject: false),
+  PatchRule(
+    'PATCH_ASSET_LINE_ENDINGS',
+    PatchStage.resources,
+    (f) => [
+      if (f.assetLineEndings.isNotEmpty)
+        'These assets ship as they are, and the app reads them so; they '
+            '${_assetLineEndings(f)}. Unless that is meant, check them out '
+            'with the line endings the host was built from (git '
+            'core.autocrlf).',
+    ],
+    reject: false,
+  ),
+  PatchRule(
+    'PATCH_DART_LINE_ENDINGS',
+    PatchStage.resources,
+    (f) => [
+      if (f.dartLineEndings.isNotEmpty)
+        'These Dart sources ship as they are; they differ from the release '
+            'only in line endings (CRLF/LF): ${_list(f.dartLineEndings)}. '
+            'Dart reads a line break in a multi-line string as LF either '
+            'way, but one escaped with a backslash keeps its CR, and a file '
+            'of a dependency puts the patch in the whole tier. Unless that is '
+            'meant, check them out with the line endings the host was built '
+            'from (git core.autocrlf).',
+    ],
+    strategies: const {'bytecode'},
+    reject: false,
+  ),
   PatchRule(
     'PATCH_RESOURCE_SIZE',
     PatchStage.resources,

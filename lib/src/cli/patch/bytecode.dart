@@ -10,6 +10,7 @@ import '../build/virtual_paths.dart';
 import '../sdk/abis.dart';
 import 'hooks.dart';
 import 'pipeline.dart';
+import 'resources.dart';
 import 'rules.dart';
 import 'sources.dart';
 
@@ -22,6 +23,38 @@ typedef _Module = ({
   Map<String, String> names,
   String dir,
 });
+
+/// Of the libraries a bytecode host compiled ([hashes]: SHA-256 by library
+/// URI), those whose file under [roots] (each package's lib/ directory)
+/// differs now, gone or with other bytes, in [hashes]' order; and of them,
+/// those that differ only in line endings (CRLF/LF), as a checkout with
+/// another `core.autocrlf` leaves them. Those are not ignored: Dart reads a
+/// line break in a multi-line string as LF whichever it is, but one escaped
+/// with a backslash keeps its CR.
+Future<({List<String> changed, List<String> lineEndings})>
+compiledSourceChanges(Map hashes, Map roots) async {
+  final changed = <String>[], lineEndings = <String>[];
+  for (final MapEntry(:key, :value) in hashes.entries) {
+    final uri = Uri.parse(key as String);
+    final root = roots[uri.pathSegments.first] as Uri?;
+    final file = root == null
+        ? null
+        : File.fromUri(root.resolve(uri.pathSegments.skip(1).join('/')));
+    if (file != null &&
+        await file.exists() &&
+        await hashFile(file.path) == value) {
+      continue;
+    }
+    changed.add(key);
+    if (file != null &&
+        value is String &&
+        await file.exists() &&
+        differsOnlyInLineEndings(await file.readAsBytes(), value)) {
+      lineEndings.add(key);
+    }
+  }
+  return (changed: changed, lineEndings: lineEndings);
+}
 
 /// A bytecode host's patch: a dynamic module of the changed code, linked
 /// against the host. The lean tier carries the application's own packages;
@@ -84,17 +117,12 @@ class BytecodeProducer implements CodeProducer {
     final hashes =
         (await readObject(p.join(_baseline, 'source_hashes.json')))['files']
             as Map;
-    for (final row in hashes.entries) {
-      final uri = Uri.parse(row.key as String), name = uri.pathSegments.first;
-      final root = roots[name] as Uri?;
-      final file = root == null
-          ? null
-          : File.fromUri(root.resolve(uri.pathSegments.skip(1).join('/')));
-      if (file == null ||
-          !await file.exists() ||
-          await hashFile(file.path) != row.value) {
-        changed.add(row.key as String);
-        if (name != app) dependencyChanged = true;
+    final sources = await compiledSourceChanges(hashes, roots);
+    final lineEndings = [...sources.lineEndings];
+    for (final library in sources.changed) {
+      changed.add(library);
+      if (Uri.parse(library).pathSegments.first != app) {
+        dependencyChanged = true;
       }
     }
     // A changed define changes every library that reads it, as an edit
@@ -137,10 +165,13 @@ class BytecodeProducer implements CodeProducer {
               .replaceAll('\\', '/');
           final identity = 'package:$name/$relative';
           if (hashes.containsKey(identity)) continue;
-          if (name == app &&
-              released != null &&
-              released[relative] == await hashFile(entity.path)) {
+          final before = name == app ? (released?[relative]) : null;
+          if (before != null && before == await hashFile(entity.path)) {
             continue;
+          }
+          if (before is String &&
+              differsOnlyInLineEndings(await entity.readAsBytes(), before)) {
+            lineEndings.add(identity);
           }
           changed.add(identity);
         }
@@ -164,6 +195,12 @@ class BytecodeProducer implements CodeProducer {
         facts.changedPlugins.add(name);
       }
     }
+    // A library reading a changed define changed for that reason.
+    final readers = facts.defineReaders.values.expand((r) => r).toSet();
+    facts.dartLineEndings = [
+      for (final library in lineEndings)
+        if (!readers.contains(library)) library,
+    ];
     trace('source changes');
     // The whole tier renames every free package into the module as well.
     // The packages pinned at the host build (native capability and all it
@@ -286,10 +323,16 @@ class BytecodeProducer implements CodeProducer {
       '--request',
       input,
     ]);
-    await File(p.join(work, '${run.phase}.log'))
-        .writeAsString('${result.stdout}\n${result.stderr}');
+    final log = p.join(work, '${run.phase}.log');
+    await File(log).writeAsString('${result.stdout}\n${result.stderr}');
     if (result.exitCode != 0) {
-      throw stepFailure('PATCH_TOOL_FAILED', 'Compiler/checker', result, work);
+      throw stepFailure(
+        'PATCH_TOOL_FAILED',
+        'Compiler/checker',
+        result,
+        work,
+        log: log,
+      );
     }
     // Tools write their report to stdout; CFE incidental diagnostics stay in the log.
     await File(output).writeAsString(result.stdout);
@@ -301,11 +344,16 @@ class BytecodeProducer implements CodeProducer {
       if (report['host_icons'] case final List icons)
         'host_icon_count': icons.length,
     });
-    require(
-      report['status'] != 'compile_failed',
-      'PATCH_COMPILE_FAILED',
-      'Source compilation failed; evidence: $work',
-    );
+    if (report['status'] == 'compile_failed') {
+      // The module is compiled from renamed copies under the work
+      // directory; the errors name those.
+      final dart = dartErrors('${result.stdout}\n${result.stderr}');
+      throw Failure(
+        'PATCH_COMPILE_FAILED',
+        '${dart == null ? 'Source compilation failed' : 'Dart compilation failed: $dart'}'
+            '; evidence: $work',
+      );
+    }
     run.facts.report = report;
     run.rules.check(PatchStage.compile, run.facts);
     return report;
@@ -316,7 +364,7 @@ class BytecodeProducer implements CodeProducer {
     final req = run.req, work = run.work, sdk = _p.sdk;
     // Before the bundle build: it shadows hook packages in this config.
     await _module(tier);
-    run.phase = 'resources';
+    run.phase = 'bundle';
     final bundle = p.join(work, 'flutter_assets');
     final options = await run.inputs.flutterOptions(run.project, bundle: true);
     // The bundle build compiles the whole app once more just for assets.
@@ -325,25 +373,42 @@ class BytecodeProducer implements CodeProducer {
     final bundling = withoutBuildHooks(
       run.config,
       p.join(work, 'no-hooks'),
-      () => _p.commands.run(
-        sdk.host.flutterLauncher(_p.managed),
-        [
-          '--suppress-analytics',
-          'build',
-          'bundle',
-          '--release',
-          '--no-pub',
-          '--target-platform',
-          bundleTargetPlatform(req),
-          '--target',
-          run.target,
-          ...options,
-          '--asset-dir',
-          bundle,
-        ],
-        cwd: run.project,
-        extraEnvironment: run.inputs.flutterEnvironment,
-      ),
+      () async {
+        final launcher = sdk.host.flutterLauncher(_p.managed);
+        final result = await _p.commands.runResult(
+          launcher,
+          [
+            '--suppress-analytics',
+            'build',
+            'bundle',
+            '--release',
+            '--no-pub',
+            '--target-platform',
+            bundleTargetPlatform(req),
+            '--target',
+            run.target,
+            ...options,
+            '--asset-dir',
+            bundle,
+          ],
+          cwd: run.project,
+          extraEnvironment: run.inputs.flutterEnvironment,
+          logPath: p.join(work, 'bundle.log'),
+        );
+        // It compiles the app as flutter build does: a Dart error is the
+        // patch's compile failure, named without flutter_tools' stack.
+        if (result.exitCode != 0) {
+          throw toolFailure(
+            launcher,
+            result,
+            compile: 'PATCH_COMPILE_FAILED',
+            asset: 'PATCH_ASSET_INVALID',
+            project: run.project,
+            evidence: work,
+            log: p.join(work, 'bundle.log'),
+          );
+        }
+      },
     );
     final compiling = _compile(true);
     // The bundle is awaited first: a compile that fails before it is done
@@ -371,6 +436,14 @@ class BytecodeProducer implements CodeProducer {
       file: p.join(work, 'module.bc'),
       bundle: bundle,
 
+      // The bundle is built without subsetting; a host that subsets has
+      // each icon font as a subset of the bundle's file.
+      hostFonts: run.inputs.treeShakeIcons
+          ? (payload) => payload.markHostSubsets(
+              outcome['host_icons'] as List?,
+              hostFiles ?? const {},
+            )
+          : null,
       // A host with whole icon fonts gets whole ones, carried only when
       // they changed.
       fonts: (payload) => payload.collectFonts(

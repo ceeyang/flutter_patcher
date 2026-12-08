@@ -1,3 +1,8 @@
+// Starts attrib, chmod and the build copy's tools in subprocesses: slow
+// under load.
+@Timeout(Duration(minutes: 3))
+library;
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,11 +12,11 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:flutter_patcher/src/cli/core.dart';
 import 'package:flutter_patcher/src/cli/build/pipeline.dart';
+import 'package:flutter_patcher/src/cli/build/outputs.dart';
 import 'package:flutter_patcher/src/cli/build/workspace.dart';
 import 'package:flutter_patcher/src/cli/build/bootstrap.dart';
 import 'package:flutter_patcher/src/cli/build/defines.dart';
 import 'package:flutter_patcher/src/cli/build/host_policy.dart';
-import 'package:flutter_patcher/src/cli/build/outputs.dart';
 import 'package:flutter_patcher/src/cli/baseline/repository.dart';
 import 'package:flutter_patcher/src/cli/baseline/store.dart';
 import 'package:flutter_patcher/src/cli/baseline/manifest.dart';
@@ -21,6 +26,8 @@ import 'package:flutter_patcher/src/cli/sdk/abis.dart';
 import 'package:flutter_patcher/src/cli/sdk/android.dart';
 import 'package:flutter_patcher/src/cli/sdk/artifacts.dart';
 import 'package:flutter_patcher/src/cli/sdk/environment.dart';
+import 'package:flutter_patcher/src/cli/sdk/package_inputs.dart'
+    show pluginSourcesKey;
 
 import 'baseline_test.dart' as base;
 import 'cleanup_test.dart' show AaptFixture;
@@ -44,6 +51,7 @@ class PomDownload extends Downloads {
 void main() {
   test('embedding POM retains dependencies and detects damaged offline cache', () async {
     final root = (await Directory.systemTemp.createTemp('build-pom-')).path;
+    addTearDown(() => Directory(root).delete(recursive: true));
     final path = p.join(root, 'embedding.pom');
     const pom =
         '<project><groupId>io.flutter</groupId><artifactId>flutter_embedding_release</artifactId>'
@@ -63,6 +71,7 @@ void main() {
       'place', () async {
     final root = (await Directory.systemTemp.createTemp('build-workspace-'))
         .path;
+    addTearDown(() => Directory(root).delete(recursive: true));
     Future<void> write(String path, String text) async {
       final file = File(p.join(root, path));
       await file.parent.create(recursive: true);
@@ -135,13 +144,108 @@ void main() {
       await plain.copyPackage(p.join(root, 'outside'), application: true),
       plain.resolution,
     );
-    await Directory(root).delete(recursive: true);
+  });
+  test('read-only project files are writable in the build copy, which the '
+      'build rewrites; the originals stay as they are', () async {
+    final root = (await Directory.systemTemp.createTemp('build-read-only-'))
+        .path;
+    Future<void> write(String path, String text) async {
+      final file = File(p.join(root, path));
+      await file.parent.create(recursive: true);
+      await file.writeAsString(text);
+    }
+
+    // What `chmod 444`, or a checkout that marks files read-only, leaves.
+    Future<void> readOnly(String path, bool on) async {
+      final file = p.join(root, path);
+      final result = Platform.isWindows
+          ? await Process.run('attrib', [on ? '+R' : '-R', file])
+          : await Process.run('chmod', [on ? '444' : '644', file]);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+    }
+
+    bool writable(String path) => File(path).statSync().mode & 0x80 != 0;
+
+    const locked = [
+      'app/pubspec.yaml',
+      'app/pubspec.lock',
+      'app/android/local.properties',
+      'dep/pubspec.yaml',
+    ];
+    // Registered at once: a test that times out still runs its tear-downs.
+    addTearDown(() async {
+      for (final path in locked) {
+        if (File(p.join(root, path)).existsSync()) await readOnly(path, false);
+      }
+      await Directory(root).delete(recursive: true);
+    });
+
+    await write(
+      'app/pubspec.yaml',
+      'name: app\ndependencies:\n  dep:\n    path: ../dep\n',
+    );
+    await write(
+      'app/pubspec.lock',
+      jsonEncode({
+        'packages': {
+          'dep': {
+            'source': 'path',
+            'version': '1.0.0',
+            'description': {'path': '../dep', 'relative': true},
+          },
+        },
+      }),
+    );
+    await write('app/android/local.properties', 'sdk.dir=/sdk\n');
+    await write('app/android/gradlew', '#!/bin/sh\n');
+    await write('dep/pubspec.yaml', 'name: dep\n');
+    for (final path in locked) {
+      await readOnly(path, true);
+    }
+    if (!Platform.isWindows) {
+      await Process.run('chmod', ['555', p.join(root, 'app/android/gradlew')]);
+    }
+
+    final work = BuildWorkspace(p.join(root, 'copy'));
+    // Rewrites the copy's pubspec.yaml and pubspec.lock for the copied dep.
+    final project = await work.copyPackage(
+      p.join(root, 'app'),
+      application: true,
+    );
+    final dep = work.copies[p.join(root, 'dep')]!;
+    expect(
+      (jsonDecode(await File(p.join(project, 'pubspec.yaml')).readAsString())
+          as Map)['dependencies']['dep'],
+      {'path': dep},
+    );
+    // Whatever the build writes later (flutter pub, Gradle) can be written.
+    for (final copy in [
+      p.join(project, 'pubspec.yaml'),
+      p.join(project, 'pubspec.lock'),
+      p.join(project, 'android', 'local.properties'),
+      p.join(project, 'android', 'gradlew'),
+      p.join(dep, 'pubspec.yaml'),
+    ]) {
+      expect(writable(copy), isTrue, reason: copy);
+    }
+    if (!Platform.isWindows) {
+      // Flutter runs the copy's Gradle wrapper: it stays executable.
+      expect(
+        File(p.join(project, 'android', 'gradlew')).statSync().mode & 0x40,
+        isNot(0),
+      );
+    }
+    for (final path in locked) {
+      expect(writable(p.join(root, path)), isFalse, reason: path);
+    }
+    await work.verifyOriginals();
   });
   test(
     'path dependencies and overrides are copied; originals remain intact',
     () async {
       final root = (await Directory.systemTemp.createTemp('build-workspace-'))
           .path;
+      addTearDown(() => Directory(root).delete(recursive: true));
       for (final name in ['app', 'dep', 'override']) {
         await Directory(p.join(root, name)).create();
         await File(p.join(root, name, 'pubspec.yaml'))
@@ -241,6 +345,196 @@ void main() {
     expect(await script.readAsString(), initScript);
     expect(await script.parent.list().length, 1);
   });
+  group('the Dart sources flutter build compiled', () {
+    late Directory temp;
+    setUp(() async {
+      temp = await Directory.systemTemp.createTemp('build-sources-');
+    });
+    tearDown(() => temp.delete(recursive: true));
+
+    // The frontend server's depfile: backslashes doubled, spaces escaped.
+    String escaped(String path) =>
+        path.replaceAll(r'\', r'\\').replaceAll(' ', r'\ ');
+
+    /// A build copy under [home]'s cache as `flutter build` leaves it, the
+    /// hosted package fetched from [mirror]; returns its digest.
+    Future<String?> built(
+      String home, {
+      String mirror = 'pub.dev',
+      String main = 'void main() {}\n',
+      String language = '3.8',
+      List<String> extra = const [],
+      bool depfile = true,
+      bool? fold,
+    }) async {
+      final cache = p.join(temp.path, home, '.flutter_patcher');
+      final project = p.join(cache, 'so', 'work', 'project');
+      final hosted = p.join(cache, 'pub-cache', 'hosted', mirror, 'dep-1.0.0');
+      final sources = {
+        p.join(project, 'lib', 'main.dart'): main,
+        p.join(
+          project,
+          '.dart_tool',
+          'flutter_patcher',
+          'runtime',
+          'lib',
+          'main.dart',
+        ): 'entry',
+        p.join(
+          project,
+          '.dart_tool',
+          'flutter_build',
+          'dart_plugin_registrant.dart',
+        ): 'registrant',
+        p.join(hosted, 'lib', 'src', 'JsonThing.dart'): 'dep',
+      };
+      for (final e in sources.entries) {
+        await File(e.key).create(recursive: true);
+        await File(e.key).writeAsString(e.value);
+      }
+      final packages = p.join(project, '.dart_tool', 'package_config.json');
+      await File(packages).writeAsString(
+        jsonEncode({
+          'configVersion': 2,
+          'packages': [
+            {
+              'name': 'app',
+              'rootUri': '../',
+              'packageUri': 'lib/',
+              'languageVersion': language,
+            },
+            {
+              'name': 'dep',
+              'rootUri': p.toUri(hosted).toString(),
+              'packageUri': 'lib/',
+              'languageVersion': '3.0',
+            },
+            // Never compiled: no part of what was built.
+            {
+              'name': 'unused',
+              'rootUri': p.toUri(p.join(cache, 'unused')).toString(),
+              'packageUri': 'lib/',
+              'languageVersion': home.length.toString(),
+            },
+          ],
+        }),
+      );
+      final build = Directory(
+        p.join(project, '.dart_tool', 'flutter_build', 'a' * 32),
+      );
+      await build.create(recursive: true);
+      if (depfile) {
+        await File(p.join(build.path, 'kernel_snapshot_program.d'))
+            .writeAsString(
+              '${escaped(p.join(build.path, 'app.dill'))}: '
+              '${[...sources.keys, ...extra].map(escaped).join(' ')}\n',
+            );
+      }
+      return dartSourcesDigest(project, packages, caseInsensitive: fold);
+    }
+
+    test('have one digest wherever, and as whoever, they are built', () async {
+      final root = await built('root');
+      expect(root, matches(RegExp(r'^[0-9a-f]{64}$')));
+      // Another user, a directory with a space, another package mirror.
+      expect(await built('home of tester', mirror: 'pub.flutter-io.cn'), root);
+      // Another operating system: Windows compares paths without regard to
+      // case, and names the sources as they are spelled all the same.
+      expect(await built('Windows Home', fold: true), root);
+      expect(await built('linux', fold: false), root);
+    });
+
+    test('have another digest once any of them changes', () async {
+      final host = await built('host');
+      expect(
+        await built('edit', main: 'void main() { print(1); }\n'),
+        isNot(host),
+      );
+      // The same text compiled as another language version.
+      expect(await built('language', language: '3.10'), isNot(host));
+    });
+
+    test('tell a rebuild of the sources of a host from a change, for a host '
+        'that recorded them', () async {
+      final digest = await built('host');
+      String at(String home, String file) => p.join(
+        temp.path,
+        home,
+        '.flutter_patcher',
+        'so',
+        'work',
+        'project',
+        file,
+      );
+      Future<bool> same(String home, Map<String, dynamic> receipt) =>
+          compiledHostSources(
+            receipt,
+            at(home, ''),
+            at(home, p.join('.dart_tool', 'package_config.json')),
+          );
+      final receipt = {
+        'build_inputs': {'schema': 1, dartSourcesKey: digest},
+      };
+      await built('tester');
+      expect(await same('tester', receipt), isTrue);
+      await built('edited', main: 'void main() { print(1); }\n');
+      expect(await same('edited', receipt), isFalse);
+      // A host built before the digest was recorded: its bytes alone tell.
+      expect(
+        await same('tester', {
+          'build_inputs': {'schema': 1},
+        }),
+        isFalse,
+      );
+      expect(await same('tester', {}), isFalse);
+    });
+
+    test('have one digest for every ABI of a package', () async {
+      // `flutter build apk --target-platform android-arm64,android-arm` runs
+      // one assemble: one kernel, with each ABI's AOT output beside it.
+      final alone = await built('alone');
+      final project = p.join(
+        temp.path,
+        'fat',
+        '.flutter_patcher',
+        'so',
+        'work',
+        'project',
+      );
+      final build = p.join(project, '.dart_tool', 'flutter_build', 'a' * 32);
+      for (final abi in AndroidAbi.all) {
+        await File(p.join(build, abi.name, 'app.so')).create(recursive: true);
+      }
+      expect(await built('fat'), alone);
+      // Two kernels (builds of two configurations) tell no one digest.
+      final other = Directory(
+        p.join(project, '.dart_tool', 'flutter_build', 'b' * 32),
+      );
+      await other.create();
+      await File(p.join(build, 'kernel_snapshot_program.d'))
+          .copy(p.join(other.path, 'kernel_snapshot_program.d'));
+      expect(
+        await dartSourcesDigest(
+          project,
+          p.join(project, '.dart_tool', 'package_config.json'),
+        ),
+        isNull,
+      );
+    });
+
+    test('have none when the build does not tell them all', () async {
+      expect(await built('none', depfile: false), isNull);
+      // A source of no package has no name that is the same elsewhere.
+      final stray = File(p.join(temp.path, 'stray.dart'));
+      await stray.writeAsString('stray');
+      expect(await built('stray', extra: [stray.path]), isNull);
+      // A source that is gone cannot be compared.
+      expect(
+        await built('gone', extra: [p.join(temp.path, 'gone.dart')]),
+        isNull,
+      );
+    });
+  });
   test('a build that cannot subset icon fonts says where, and what to use', () {
     const output = '''
 Running Gradle task 'assembleRelease'...
@@ -331,6 +625,7 @@ BUILD FAILED in 1m 27s
     () async {
       final root = (await Directory.systemTemp.createTemp('build-gradle-'))
           .path;
+      addTearDown(() => Directory(root).delete(recursive: true));
       for (final group in ['io.flutter', 'org.example']) {
         final file = File(
           p.join(root, 'caches/modules-2/files-2.1', group, 'artifact'),
@@ -360,12 +655,9 @@ BUILD FAILED in 1m 27s
     },
   );
   test('bootstrap binds fingerprint', () {
-    final source = bootstrapSource(
-      'app',
-      'main.dart',
-      {'arm64-v8a': 'a' * 64},
-      base64Encode(List.filled(32, 1)),
-    );
+    final source = bootstrapSource('app', 'main.dart', {
+      'arm64-v8a': 'a' * 64,
+    }, base64Encode(List.filled(32, 1)));
     expect(source, contains('a' * 64));
     expect(source, contains('PatchBootstrap.run'));
   });
@@ -393,7 +685,13 @@ BUILD FAILED in 1m 27s
       'loadModule: loadModule);\n',
     );
     expect(
-      bootstrapSource('app', 'main.dart', {'arm64-v8a': fp}, 'KEY', modules: false),
+      bootstrapSource(
+        'app',
+        'main.dart',
+        {'arm64-v8a': fp},
+        'KEY',
+        modules: false,
+      ),
       "import 'package:flutter_patcher/src/patch_bootstrap.dart';\n"
       'import "package:app/main.dart" as app;\n'
       'const _fingerprint = "$fp";\n'
@@ -458,10 +756,12 @@ BUILD FAILED in 1m 27s
     expect(source, isNot(contains('const _fingerprint')));
     // Everything else is the one-ABI source.
     expect(
-      source.replaceFirst("import 'dart:ffi' show Abi;\n", '').replaceFirst(
-        RegExp(r'final _fingerprint = .*\n'),
-        'const _fingerprint = "$one";\n',
-      ),
+      source
+          .replaceFirst("import 'dart:ffi' show Abi;\n", '')
+          .replaceFirst(
+            RegExp(r'final _fingerprint = .*\n'),
+            'const _fingerprint = "$one";\n',
+          ),
       bootstrapSource('app', 'main.dart', {'arm64-v8a': one}, 'KEY'),
     );
     for (final bad in [
@@ -499,6 +799,38 @@ BUILD FAILED in 1m 27s
       '--extra-gen-snapshot-options=--guard_single_target_calls,'
           '--lazy_dyn_module_tearoffs',
     ]);
+  });
+  test('every ABI\'s receipt records the build inputs and the digests a '
+      'patch compares', () {
+    final inputs = BuildInputs.of(
+      target: 'lib/main.dart',
+      defines: const {'API': 'prod'},
+      flutterArgs: const [],
+      sdk: const {'FLUTTER_VERSION': '3.50.1'},
+      flavor: null,
+      buildName: '1.0.0',
+      buildNumber: '3',
+    );
+    final plugins = <String, Object>{'my_plugin': 'b' * 64};
+    final abis = [for (final abi in AndroidAbi.all) abi.name];
+    final so = hostBuildInputs(abis, inputs, plugins, dartSources: 'a' * 64);
+    final bytecode = hostBuildInputs(abis, inputs, plugins);
+    expect(so.keys, abis);
+    expect(bytecode.keys, abis);
+    for (final abi in abis) {
+      expect(so[abi], {
+        ...inputs.toJson(),
+        dartSourcesKey: 'a' * 64,
+        pluginSourcesKey: plugins,
+      }, reason: abi);
+      // A bytecode host compares its Dart sources one by one, not by digest.
+      expect(bytecode[abi], {
+        ...inputs.toJson(),
+        pluginSourcesKey: plugins,
+      }, reason: abi);
+    }
+    // Each receipt has its own map.
+    expect(so[abis.first], isNot(same(so[abis.last])));
   });
   group('multi-ABI Android build', () {
     late String root, project;
@@ -543,7 +875,10 @@ BUILD FAILED in 1m 27s
           FileBaselineStore(p.join(root, 'store')),
         ),
         const {},
-        engines: {AndroidAbi.arm64: arm64Engine, AndroidAbi.armeabiV7a: v7aEngine},
+        engines: {
+          AndroidAbi.arm64: arm64Engine,
+          AndroidAbi.armeabiV7a: v7aEngine,
+        },
         engineJars: jars,
       );
     }
@@ -590,12 +925,15 @@ BUILD FAILED in 1m 27s
           await File(p.join(dirs[abi]!, 'host_policy.json')).readAsString(),
           policy.canonical,
         );
-        expect(trust[abi], jsonEncode({
-          'policy': policy.canonical,
-          'fingerprint': fingerprints[abi],
-          'policy_sha256': policy.digest,
-          'url': 'https://example.com/patches',
-        }));
+        expect(
+          trust[abi],
+          jsonEncode({
+            'policy': policy.canonical,
+            'fingerprint': fingerprints[abi],
+            'policy_sha256': policy.digest,
+            'url': 'https://example.com/patches',
+          }),
+        );
         expect(
           await File(
             p.join(project, 'android/app/src/main', abi.hostTrustAsset),
@@ -615,11 +953,14 @@ BUILD FAILED in 1m 27s
         {AndroidAbi.arm64: 'a' * 64},
       );
       expect(trust.keys, [AndroidAbi.arm64]);
-      expect(trust[AndroidAbi.arm64], jsonEncode({
-        'policy': one.hostPolicy.canonical,
-        'fingerprint': 'a' * 64,
-        'policy_sha256': one.hostPolicy.digest,
-      }));
+      expect(
+        trust[AndroidAbi.arm64],
+        jsonEncode({
+          'policy': one.hostPolicy.canonical,
+          'fingerprint': 'a' * 64,
+          'policy_sha256': one.hostPolicy.digest,
+        }),
+      );
       expect(
         await Directory(
           p.join(project, 'android/app/src/main/assets/flutter_patcher'),
@@ -627,31 +968,37 @@ BUILD FAILED in 1m 27s
         ['host-trust.json'],
       );
     });
-    test('a project of its own host trust asset of any ABI is refused',
-        () async {
-      final asset = File(
-        p.join(
-          project,
-          'android/app/src/main',
-          AndroidAbi.armeabiV7a.hostTrustAsset,
-        ),
-      );
-      await asset.parent.create(recursive: true);
-      await asset.writeAsString('{}');
-      final dir = p.join(root, 'baseline');
-      await Directory(dir).create();
-      await expectLater(
-        pipeline().writeHostTrust(
-          project,
-          {AndroidAbi.arm64: dir},
-          request([AndroidAbi.arm64]).policies,
-          {AndroidAbi.arm64: 'a' * 64},
-        ),
-        throwsA(
-          isA<Failure>().having((e) => e.code, 'code', 'BUILD_CONFIG_INVALID'),
-        ),
-      );
-    });
+    test(
+      'a project of its own host trust asset of any ABI is refused',
+      () async {
+        final asset = File(
+          p.join(
+            project,
+            'android/app/src/main',
+            AndroidAbi.armeabiV7a.hostTrustAsset,
+          ),
+        );
+        await asset.parent.create(recursive: true);
+        await asset.writeAsString('{}');
+        final dir = p.join(root, 'baseline');
+        await Directory(dir).create();
+        await expectLater(
+          pipeline().writeHostTrust(
+            project,
+            {AndroidAbi.arm64: dir},
+            request([AndroidAbi.arm64]).policies,
+            {AndroidAbi.arm64: 'a' * 64},
+          ),
+          throwsA(
+            isA<Failure>().having(
+              (e) => e.code,
+              'code',
+              'BUILD_CONFIG_INVALID',
+            ),
+          ),
+        );
+      },
+    );
     test('the request ABIs must start with the policy\'s, in canonical '
         'order', () async {
       final target = File(p.join(project, 'lib/main.dart'));
@@ -764,15 +1111,15 @@ BUILD FAILED in 1m 27s
         endsWith('/mirrors/3.50.1/engine-v7a-1/'),
       );
     });
-    test('an app bundle of several hosts has each engine\'s symbols',
-        () async {
+    test('an app bundle of several hosts has each engine\'s symbols', () async {
       final jars = <AndroidAbi, String>{};
       for (final abi in AndroidAbi.all) {
         final jar = p.join(root, abi.engineJar);
         await File(jar).writeAsBytes(
           ZipEncoder().encodeBytes(
-            Archive()
-              ..addFile(ArchiveFile.bytes(abi.libflutter, utf8.encode(abi.name))),
+            Archive()..addFile(
+              ArchiveFile.bytes(abi.libflutter, utf8.encode(abi.name)),
+            ),
           ),
         );
         jars[abi] = jar;
@@ -793,7 +1140,13 @@ BUILD FAILED in 1m 27s
     test('an ABI without its engine is refused', () async {
       final only = BuildPipeline(
         Commands(p.join(root, 'cache')),
-        SdkIdentity(p.join(root, 'sdk'), '3.50.1', 'e' * 40, '3.14.0', 'f' * 40),
+        SdkIdentity(
+          p.join(root, 'sdk'),
+          '3.50.1',
+          'e' * 40,
+          '3.14.0',
+          'f' * 40,
+        ),
         p.join(root, 'managed'),
         'tools.dill',
         p.join(root, 'cache'),
@@ -1021,6 +1374,7 @@ BUILD FAILED in 1m 27s
     () async {
       final root = (await Directory.systemTemp.createTemp('build-baseline-'))
           .path;
+      addTearDown(() => Directory(root).delete(recursive: true));
       await base.fixture(root);
       final meta = {
         ...base.metadata(),

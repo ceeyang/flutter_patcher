@@ -162,6 +162,8 @@ void main() {
     store = CountingStore(FileBaselineStore(storePath));
     repository = BaselineRepository(p.join(temp.path, 'cache-a'), store);
   });
+  tearDown(() => temp.delete(recursive: true));
+
   test('--abi names a release slot of any host ABI', () {
     for (final abi in ['arm64-v8a', 'armeabi-v7a', 'ios-arm64']) {
       expect(baselineOptions().parse(['--abi', abi])['abi'], abi);
@@ -173,7 +175,6 @@ void main() {
     );
   });
 
-  // Preserve these small test fixtures for diagnosis; no existing files removed.
   test('fingerprint fixed vector and every input participates', () {
     final value = fingerprint('1' * 64, '2' * 40, '3' * 64, '3.47.2');
     expect(

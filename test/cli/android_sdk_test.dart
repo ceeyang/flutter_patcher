@@ -66,6 +66,95 @@ void main() {
     },
   );
 
+  test('a missing SDK is told by what each place holds and what to '
+      'install', () async {
+    final temp = await Directory.systemTemp.createTemp('android-missing-');
+    addTearDown(() => temp.delete(recursive: true));
+    const linux = HostIdentity('linux', 'x64');
+    // ANDROID_HOME set to an SDK with only its command-line tools, as on a
+    // new computer.
+    final sdk = p.join(temp.path, 'sdk');
+    await Directory(p.join(sdk, 'cmdline-tools')).create(recursive: true);
+    final env = {'ANDROID_HOME': sdk, 'HOME': temp.path};
+    expect(locateAndroidSdk(linux, environment: env), isNull);
+    expect(
+      missingAndroidSdk(linux, environment: env),
+      allOf(
+        contains('ANDROID_HOME ($sdk) has no build-tools'),
+        contains('sdkmanager "build-tools;'),
+        contains('sdkmanager --licenses'),
+      ),
+    );
+    final gone = p.join(temp.path, 'gone');
+    expect(
+      missingAndroidSdk(
+        linux,
+        configured: gone,
+        environment: {'HOME': temp.path},
+      ),
+      contains('flutter config --android-sdk ($gone) does not exist'),
+    );
+    // `flutter config --machine` reports the SDK Flutter found when none is
+    // configured: here the one ANDROID_HOME and ANDROID_SDK_ROOT both name.
+    // It is told once, by the variables that set it.
+    final both = {
+      'ANDROID_HOME': sdk,
+      'ANDROID_SDK_ROOT': sdk,
+      'HOME': temp.path,
+    };
+    final once = missingAndroidSdk(linux, configured: sdk, environment: both);
+    expect(once, isNot(contains('flutter config')));
+    expect(
+      once,
+      contains('ANDROID_HOME and ANDROID_SDK_ROOT ($sdk) have no build-tools'),
+    );
+    expect(sdk.allMatches(once), hasLength(1), reason: once);
+    // Nothing anywhere: where to get one.
+    expect(
+      missingAndroidSdk(linux, environment: {'HOME': temp.path}),
+      allOf(
+        startsWith('No Android SDK: install one'),
+        contains('ANDROID_HOME'),
+      ),
+    );
+  });
+
+  test('doctor reports the SDK a build would use and its licences, '
+      'without installing anything', () async {
+    final temp = await Directory.systemTemp.createTemp('android-ready-');
+    addTearDown(() => temp.delete(recursive: true));
+    const linux = HostIdentity('linux', 'x64');
+    final sdk = p.join(temp.path, 'sdk');
+    final env = {'ANDROID_HOME': sdk, 'HOME': temp.path};
+    var ready = androidReadiness(linux, environment: env);
+    expect(ready.ready, isFalse);
+    expect(ready.message, contains('does not exist'));
+    await Directory(p.join(sdk, 'build-tools', '36.0.0'))
+        .create(recursive: true);
+    ready = androidReadiness(linux, environment: env);
+    expect(ready.ready, isFalse);
+    expect(
+      ready.message,
+      allOf(contains(sdk), contains('sdkmanager --licenses')),
+    );
+    await File(p.join(sdk, 'licenses', 'android-sdk-license'))
+        .create(recursive: true)
+        .then(
+          (f) => f.writeAsString('\n24333f8a63b6825ea9c5514f83c2829b004d1fee'),
+        );
+    ready = androidReadiness(linux, environment: env);
+    expect(ready.ready, isTrue);
+    expect(ready.message, contains(sdk));
+    // Flutter's own setting comes first, as for a build.
+    final configured = p.join(temp.path, 'configured');
+    await Directory(p.join(configured, 'build-tools')).create(recursive: true);
+    ready = androidReadiness(linux, configured: configured, environment: env);
+    expect(ready.ready, isFalse);
+    expect(ready.message, contains(configured));
+    // Only looked at: nothing was installed or accepted there.
+    expect(Directory(configured).listSync().length, 1);
+  });
+
   test('aapt comes from the newest build-tools that ships it', () async {
     final temp = await Directory.systemTemp.createTemp('android-aapt-');
     addTearDown(() => temp.delete(recursive: true));

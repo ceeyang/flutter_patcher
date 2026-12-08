@@ -71,7 +71,7 @@ final class Keyring {
 
   Future<Signer?> _find() async {
     if (keyFile != null) {
-      await rejectLinks(keyFile!);
+      await rejectLinks(keyFile!, what: 'Key file path');
       require(
         await File(keyFile!).exists(),
         'KEYS_NOT_FOUND',

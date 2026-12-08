@@ -146,6 +146,7 @@ App 获取文件   通过内置下载器（checkUpdate / applyPatch）
 |---|:---:|---|
 | 自己的 Dart 代码 | ✅ | |
 | 纯 Dart 依赖 | ✅ | 字节码策略下由 whole 层级携带 |
+| 代码中有宿主不允许的 `dynamic` 调用的纯 Dart 依赖，例如 `intl`（字节码策略） | ❌ | 这个包作为解释执行的代码被携带，只能调用宿主接口中列出的成员：`patch` 以 `PATCH_UNSAFE: … Dynamic call to selector … is not allowed in a dynamic module` 失败。SO 补丁可以携带它 |
 | 应用从未用过的 Flutter 和插件代码（字节码） | ✅ | 用 1.1.3 或更新版本构建的宿主完整保留这些包；它们的私有成员只能调用，不能覆盖。更早的宿主只有自身代码用到的部分 |
 | 新增或修改资源（图片、字体、JSON 等） | ✅ | 引擎从补丁中读取这些资源，未修改的资源仍从安装包读取 |
 | 删除资源 | ❌ | 补丁只能覆盖资源，不能删除 |
@@ -164,5 +165,7 @@ App 获取文件   通过内置下载器（checkUpdate / applyPatch）
 | `PATCH_NATIVE_ASSET_READER` | 原生代码通过系统接口读取被修改的资源时，读到的仍是安装包中的原始资源 |
 | `PATCH_BACKGROUND_ENTRY` | 运行在另一个 Flutter 引擎中、且补丁没有携带的入口函数（例如后台任务、推送回调启动的入口）运行的是安装包中的原始代码 |
 | `PATCH_RESOURCE_SIZE` | 补丁资源超过 16 MB，在进程存活期间常驻内存 |
+| `PATCH_ASSET_LINE_ENDINGS` | 与发布版只差换行（CRLF/LF）的资源（另一种 `core.autocrlf` 检出的文本）按现在的字节下发，App 读到的就是这样的换行。补丁只有这些改动时，`patch` 改为以 `PATCH_NO_CHANGES` 失败 |
+| `PATCH_DART_LINE_ENDINGS` | 字节码补丁里与发布版只差换行（CRLF/LF）的 Dart 源码按现在的内容下发：Dart 把多行字符串里的换行一律读成 LF，但用反斜杠转义的换行会保留 CR。补丁只有这些改动（以及只差换行的资源）时，`patch` 改为以 `PATCH_NO_CHANGES` 失败 |
 
 全部错误码与警告码见[错误码与排障](troubleshooting-zh.md)。

@@ -5,11 +5,13 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'host_tools.dart';
 
+import 'package:flutter_patcher/src/cli/core.dart' show Failure;
 import 'package:flutter_patcher/src/cli/crypto/ed25519.dart';
 import 'package:flutter_patcher/src/cli/keys/bundle.dart';
 import 'package:flutter_patcher/src/cli/sdk/host.dart';
@@ -99,6 +101,14 @@ void main() {
     return;
   }
 
+  test('init reports the settings file by its plain path', () async {
+    final app = project('app');
+    final created = report(
+      await init(environment: machine('a'), project: p.join(app, '.')),
+    );
+    expect(created['config'], p.join(app, 'flutter_patcher.yaml'));
+  });
+
   test('init creates the settings and the key, with signing off', () async {
     final env = machine('a');
     final app = project('app');
@@ -177,6 +187,202 @@ void main() {
     expect(result.stderr, contains('CONFIG_INVALID'));
     expect(Directory(empty).listSync(), isEmpty);
   });
+
+  test('init keeps the key where ~/.flutter_patcher links to', () async {
+    // As when the cache is moved to a larger disk and linked back.
+    final env = machine('a');
+    final data = Directory(p.join(root.path, 'data', 'fp'))
+      ..createSync(recursive: true);
+    Link(p.join(env['HOME']!, '.flutter_patcher')).createSync(data.path);
+    final app = project('app');
+    final created = report(await init(environment: env, project: app));
+    final stored = File(created['key_store'] as String);
+    expect(p.isWithin(p.join(data.path, 'keys'), stored.path), true);
+    expect(
+      KeyBundle.decode(stored.readAsStringSync()).publicKey,
+      created['public_key'],
+    );
+    final status = report(
+      await cli(['status'], environment: env, project: app),
+    );
+    expect(status['private_key'], 'key store');
+  }, skip: skipUnlessDirectoryLinks);
+
+  test('init keeps the key in the home a symbolic link leads to', () async {
+    // As when /home is a link to a data disk: HOME itself goes through it.
+    final real = Directory(p.join(root.path, 'disk', 'home'))
+      ..createSync(recursive: true);
+    final linked = p.join(root.path, 'home');
+    Link(linked).createSync(real.path);
+    final env = {'HOME': linked, 'USERPROFILE': linked};
+    final app = project('app');
+    final created = report(await init(environment: env, project: app));
+    final stored = File(created['key_store'] as String);
+    expect(
+      p.isWithin(
+        p.join(real.resolveSymbolicLinksSync(), '.flutter_patcher', 'keys'),
+        stored.path,
+      ),
+      true,
+      reason: stored.path,
+    );
+    expect(
+      report(
+        await cli(['status'], environment: env, project: app),
+      )['private_key'],
+      'key store',
+    );
+  }, skip: skipUnlessDirectoryLinks);
+
+  test('init that cannot write ~/.flutter_patcher names the path and the '
+      'reason', () async {
+    final env = machine('a');
+    // A file where the directory should be: no one can create in it.
+    final named = p.join(env['HOME']!, '.flutter_patcher');
+    File(named).writeAsStringSync('');
+    final app = project('app');
+    final result = await init(environment: env, project: app);
+    expect(result.exitCode, 2);
+    final message = (result.stderr as String).trim();
+    expect(message.split('\n'), hasLength(1), reason: message);
+    expect(message, startsWith('KEYS_IO_ERROR: '));
+    expect(message, contains(named));
+    // The OS's reason and its error number. (Its text is in the system's
+    // language and code page, which this pipe may decode imperfectly.)
+    expect(message, matches(RegExp(r'\(.+error \d+\)')));
+    expect(File(p.join(app, 'flutter_patcher.yaml')).existsSync(), false);
+  });
+
+  group('a key directory that cannot be claimed', () {
+    Matcher refused(List<Matcher> message) => throwsA(
+      isA<Failure>()
+          .having((e) => e.code, 'code', 'KEYS_OUTPUT_UNAVAILABLE')
+          .having((e) => e.message, 'message', allOf(message)),
+    );
+
+    test('says it already exists', () async {
+      final taken = Directory(p.join(root.path, 'keys', 'ab'))
+        ..createSync(recursive: true);
+      await expectLater(
+        claimPrivateDirectory(taken.path),
+        refused([
+          contains('already exists'),
+          contains(taken.path),
+          isNot(contains('not writable')),
+        ]),
+      );
+    });
+
+    test('left empty, tells an import to delete it, not to run init', () async {
+      final taken = Directory(p.join(root.path, 'keys', 'ab'))
+        ..createSync(recursive: true);
+      await expectLater(
+        claimPrivateDirectory(taken.path, imported: true),
+        refused([
+          contains('already exists and is empty: ${taken.path}'),
+          contains('delete that directory, then import the key again'),
+          isNot(contains('init')),
+        ]),
+      );
+      // init makes a new key in a directory of its own: run it again.
+      await expectLater(
+        claimPrivateDirectory(taken.path),
+        refused([contains('run init again')]),
+      );
+    });
+
+    test('holding files, tells an import it is not replaced', () async {
+      final taken = Directory(p.join(root.path, 'keys', 'ab'))
+        ..createSync(recursive: true);
+      File(p.join(taken.path, 'notes.txt')).writeAsStringSync('mine');
+      await expectLater(
+        claimPrivateDirectory(taken.path, imported: true),
+        refused([
+          contains('already exists and is not empty: ${taken.path}'),
+          contains('not replaced'),
+          isNot(contains('delete that directory')),
+          isNot(contains('init')),
+        ]),
+      );
+      expect(File(p.join(taken.path, 'notes.txt')).readAsStringSync(), 'mine');
+    });
+
+    test('says why it cannot be created, in the system\'s words', () async {
+      // A file where its parent should be.
+      final file = File(p.join(root.path, 'keys'))..writeAsStringSync('');
+      final path = p.join(file.path, 'ab');
+      await expectLater(
+        claimPrivateDirectory(path),
+        refused([
+          startsWith('Cannot create key directory $path: '),
+          isNot(contains('already exists')),
+          // The reason mkdir gave, not only that it failed.
+          matches(RegExp('${RegExp.escape(path)}: \\S.*\\.\$')),
+        ]),
+      );
+      expect(FileSystemEntity.typeSync(path), FileSystemEntityType.notFound);
+    });
+
+    test(
+      'in a directory it may not write in',
+      () async {
+        final keys = Directory(p.join(root.path, 'keys'))..createSync();
+        await Process.run('chmod', ['555', keys.path]);
+        addTearDown(() => Process.run('chmod', ['755', keys.path]));
+        final path = p.join(keys.path, 'ab');
+        await expectLater(
+          claimPrivateDirectory(path),
+          refused([
+            startsWith('Cannot create key directory $path: '),
+            contains('Permission denied'),
+          ]),
+        );
+      },
+      skip: Platform.isWindows || Platform.environment['USER'] == 'root'
+          ? 'needs POSIX permissions that bind the user'
+          : false,
+    );
+
+    test('in a key store it may not write in, on Windows', () async {
+      // Windows refuses even Directory.create of an existing directory
+      // with a deny-write entry: the key store's own directory is not
+      // created again, so the claim says why.
+      final keys = Directory(p.join(root.path, 'keys'))..createSync();
+      final user = Platform.environment['USERNAME']!;
+      final deny = await Process.run('icacls', [
+        keys.path,
+        '/deny',
+        '$user:(W)',
+      ]);
+      expect(deny.exitCode, 0, reason: '${deny.stdout}${deny.stderr}');
+      addTearDown(() => Process.run('icacls', [keys.path, '/remove:d', user]));
+      await expectLater(
+        saveKeyStore(KeyBundle.generate(), root: keys.path),
+        refused([
+          startsWith('Cannot create key directory ${keys.path}\\'),
+          contains('Check the permissions'),
+        ]),
+      );
+    }, skip: Platform.isWindows ? false : 'Windows ACLs');
+  });
+
+  test('init that cannot store the key leaves the project as it was', () async {
+    // A link below ~/.flutter_patcher is still refused.
+    final env = machine('a');
+    final elsewhere = Directory(p.join(root.path, 'elsewhere'))..createSync();
+    Directory(p.join(env['HOME']!, '.flutter_patcher')).createSync();
+    Link(p.join(env['HOME']!, '.flutter_patcher', 'keys'))
+        .createSync(elsewhere.path);
+    final app = project('app');
+    final result = await init(environment: env, project: app);
+    expect(result.exitCode, 2);
+    expect(
+      result.stderr,
+      contains('CACHE_INVALID: Key store path contains a symbolic link'),
+    );
+    expect(File(p.join(app, 'flutter_patcher.yaml')).existsSync(), false);
+    expect(elsewhere.listSync(), isEmpty);
+  }, skip: skipUnlessDirectoryLinks);
 
   test('init warns about what build would refuse', () async {
     final app = project('app');
@@ -343,6 +549,37 @@ void main() {
         project: app,
       ),
     );
+    expect(yaml(app), contains('patch: ${bundle.publicKey}'));
+  });
+
+  test('an import that stopped leaves an empty directory: the next one '
+      'says to delete it', () async {
+    final env = machine('a');
+    final app = project('app');
+    final bundle = KeyBundle.generate();
+    final source = File(p.join(root.path, 'keys.json'))
+      ..writeAsStringSync(bundle.encode());
+    // Where the store keeps this key: always the same directory.
+    final id = sha256
+        .convert(base64Decode(bundle.publicKey))
+        .toString()
+        .substring(0, 16);
+    final left = Directory(p.join(env['HOME']!, '.flutter_patcher', 'keys', id))
+      ..createSync(recursive: true);
+    final result = await cli(
+      ['import', source.path],
+      environment: env,
+      project: app,
+    );
+    expect(result.exitCode, isNot(0));
+    final message = (result.stderr as String).trim();
+    expect(message, startsWith('KEYS_OUTPUT_UNAVAILABLE: '));
+    expect(message, contains('already exists and is empty: ${left.path}'));
+    expect(message, contains('delete that directory'));
+    expect(message, isNot(contains('init')));
+    // Deleted, the import succeeds.
+    left.deleteSync();
+    report(await cli(['import', source.path], environment: env, project: app));
     expect(yaml(app), contains('patch: ${bundle.publicKey}'));
   });
 

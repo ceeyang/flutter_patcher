@@ -10,9 +10,12 @@ import 'package:flutter_patcher/src/cli/baseline/repository.dart';
 import 'package:flutter_patcher/src/cli/baseline/split.dart';
 import 'package:flutter_patcher/src/cli/build/defines.dart';
 import 'package:flutter_patcher/src/cli/build/host_policy.dart';
+import 'package:flutter_patcher/src/cli/build/outputs.dart';
 import 'package:flutter_patcher/src/cli/patch/libapp.dart';
 import 'package:flutter_patcher/src/cli/patch/pipeline.dart';
 import 'package:flutter_patcher/src/cli/sdk/abis.dart';
+import 'package:flutter_patcher/src/cli/sdk/package_inputs.dart'
+    show pluginSourcesKey;
 
 import 'baseline_test.dart' as base;
 import 'release_fixture.dart';
@@ -131,45 +134,51 @@ void main() {
     await expectLater(saveSo(), fails('BASELINE_RELEASE_CONFLICT'));
   });
 
-  test('an SO host of a package of several hosts records the package', () async {
-    final v7a = policy(change: {'abi': 'armeabi-v7a'});
-    final m = base.metadata();
-    String fp(HostPolicy host) => soFingerprint(
-      m['flutter_version'] as String,
-      m['engine_commit'] as String,
-      m['build_id'] as String,
-      host.digest,
-    );
-    final package = {
-      'package_abis': ['arm64-v8a', 'armeabi-v7a'],
-      'host_fingerprints': {
-        'arm64-v8a': fp(policy()),
-        'armeabi-v7a': fp(v7a),
-      },
-    };
-    for (final host in [policy(), v7a]) {
-      await saveSo(host: host, receipt: package);
-    }
-    expect(
-      (await f.stored()).keys,
-      containsAll([
-        'release-prod-42-arm64-v8a.tar.gz',
-        'release-prod-42-armeabi-v7a.tar.gz',
-      ]),
-    );
-    final fresh = BaselineRepository(p.join(f.temp.path, 'fresh'), f.store);
-    for (final abi in ['arm64-v8a', 'armeabi-v7a']) {
-      final resolved = await fresh.resolve('prod', '42', abi: abi);
-      expect(resolved.fingerprint, (package['host_fingerprints'] as Map)[abi]);
-      expect(resolved.receipt['package_abis'], package['package_abis']);
-      expect(
-        resolved.receipt['host_fingerprints'],
-        package['host_fingerprints'],
+  test(
+    'an SO host of a package of several hosts records the package',
+    () async {
+      final v7a = policy(change: {'abi': 'armeabi-v7a'});
+      final m = base.metadata();
+      String fp(HostPolicy host) => soFingerprint(
+        m['flutter_version'] as String,
+        m['engine_commit'] as String,
+        m['build_id'] as String,
+        host.digest,
       );
-    }
-    // The same slot alone is another release.
-    await expectLater(saveSo(), fails('BASELINE_RELEASE_CONFLICT'));
-  });
+      final package = {
+        'package_abis': ['arm64-v8a', 'armeabi-v7a'],
+        'host_fingerprints': {
+          'arm64-v8a': fp(policy()),
+          'armeabi-v7a': fp(v7a),
+        },
+      };
+      for (final host in [policy(), v7a]) {
+        await saveSo(host: host, receipt: package);
+      }
+      expect(
+        (await f.stored()).keys,
+        containsAll([
+          'release-prod-42-arm64-v8a.tar.gz',
+          'release-prod-42-armeabi-v7a.tar.gz',
+        ]),
+      );
+      final fresh = BaselineRepository(p.join(f.temp.path, 'fresh'), f.store);
+      for (final abi in ['arm64-v8a', 'armeabi-v7a']) {
+        final resolved = await fresh.resolve('prod', '42', abi: abi);
+        expect(
+          resolved.fingerprint,
+          (package['host_fingerprints'] as Map)[abi],
+        );
+        expect(resolved.receipt['package_abis'], package['package_abis']);
+        expect(
+          resolved.receipt['host_fingerprints'],
+          package['host_fingerprints'],
+        );
+      }
+      // The same slot alone is another release.
+      await expectLater(saveSo(), fails('BASELINE_RELEASE_CONFLICT'));
+    },
+  );
 
   test('the SO slots of one package rebuild it once per patch run', () async {
     final v7a = policy(change: {'abi': 'armeabi-v7a'});
@@ -182,10 +191,7 @@ void main() {
     );
     final package = {
       'package_abis': ['arm64-v8a', 'armeabi-v7a'],
-      'host_fingerprints': {
-        'arm64-v8a': fp(policy()),
-        'armeabi-v7a': fp(v7a),
-      },
+      'host_fingerprints': {'arm64-v8a': fp(policy()), 'armeabi-v7a': fp(v7a)},
     };
     for (final host in [policy(), v7a]) {
       await saveSo(host: host, receipt: package);
@@ -218,14 +224,80 @@ void main() {
     expect(p.isWithin(project, apks[0]), isFalse);
     expect(await File(apks[1]).readAsString(), 'both ABIs');
     // A host built alone is another package, rebuilt on its own.
-    final alone = HostPackage([AndroidAbi.arm64], {
-      AndroidAbi.arm64: fp(policy()),
-    });
+    final alone = HostPackage(
+      [AndroidAbi.arm64],
+      {AndroidAbi.arm64: fp(policy())},
+    );
     final both = HostPackage.of(await fresh.resolve('prod', '42'));
     expect(rebuilds.of(alone), isNot(same(rebuilds.of(both))));
     expect(rebuilds.of(both), same(rebuilds.of(both)));
     await rebuilds.finish();
     expect(Directory(p.join(f.temp.path, 'rebuild')).existsSync(), isFalse);
+  });
+
+  test('every SO slot of a package compares the Dart sources of its one '
+      'rebuild', () async {
+    final v7a = policy(change: {'abi': 'armeabi-v7a'});
+    final m = base.metadata();
+    String fp(HostPolicy host) => soFingerprint(
+      m['flutter_version'] as String,
+      m['engine_commit'] as String,
+      m['build_id'] as String,
+      host.digest,
+    );
+    final digest = 'a' * 64;
+    final plugins = {'my_plugin': 'b' * 64};
+    for (final host in [policy(), v7a]) {
+      await saveSo(
+        host: host,
+        receipt: {
+          'package_abis': ['arm64-v8a', 'armeabi-v7a'],
+          'host_fingerprints': {
+            'arm64-v8a': fp(policy()),
+            'armeabi-v7a': fp(v7a),
+          },
+          'build_inputs': {
+            ..._inputs,
+            dartSourcesKey: digest,
+            pluginSourcesKey: plugins,
+          },
+        },
+      );
+    }
+    final fresh = BaselineRepository(p.join(f.temp.path, 'fresh'), f.store);
+    final rebuilds = SoRebuilds(p.join(f.temp.path, 'rebuild'));
+    final project = p.join(f.temp.path, 'so-work');
+    for (final abi in ['arm64-v8a', 'armeabi-v7a']) {
+      final resolved = await fresh.resolve('prod', '42', abi: abi);
+      final inputs = resolved.receipt['build_inputs'] as Map;
+      expect(inputs[dartSourcesKey], digest, reason: abi);
+      expect(inputs[pluginSourcesKey], plugins, reason: abi);
+      // Each run copies the project anew: only the first, which builds,
+      // has the depfile the digest is read from.
+      if (await Directory(project).exists()) {
+        await Directory(project).delete(recursive: true);
+      }
+      await Directory(project).create(recursive: true);
+      final rebuild = rebuilds.of(HostPackage.of(resolved));
+      await rebuild.apk(() async {
+        rebuild.sources = digest;
+        final apk = File(p.join(project, 'app-release.apk'));
+        await apk.writeAsString('both ABIs');
+        return apk.path;
+      });
+      // libapp.so names the directory of the build: the sources tell.
+      expect(
+        recordedDartSources(resolved.receipt, rebuild.sources),
+        isTrue,
+        reason: abi,
+      );
+      expect(
+        recordedDartSources(resolved.receipt, 'c' * 64),
+        isFalse,
+        reason: abi,
+      );
+    }
+    await rebuilds.finish();
   });
 
   test('a rebuild reproduces every sibling host of the package', () async {
@@ -253,7 +325,8 @@ void main() {
       fp(v7a, '22222222-2222-4222-8222-222222222222'),
     ]) {
       expect(
-        () => checkSoPackage(package(other), policy(), flutter, engine, engines),
+        () =>
+            checkSoPackage(package(other), policy(), flutter, engine, engines),
         throwsA(
           isA<Failure>().having(
             (f) => f.code,
@@ -266,7 +339,9 @@ void main() {
     expect(
       () => checkSoPackage(package(fp(v7a)), policy(), flutter, engine, {
         ...engines,
-        AndroidAbi.armeabiV7a: {'build_id': '22222222-2222-4222-8222-222222222222'},
+        AndroidAbi.armeabiV7a: {
+          'build_id': '22222222-2222-4222-8222-222222222222',
+        },
       }),
       throwsA(isA<Failure>()),
     );
@@ -279,7 +354,10 @@ void main() {
       fails('BUILD_STEP_FAILED'),
     );
     final apk = File(p.join(f.temp.path, 'built.apk'))..writeAsStringSync('x');
-    expect(await File(await rebuilds.apk(() async => apk.path)).readAsString(), 'x');
+    expect(
+      await File(await rebuilds.apk(() async => apk.path)).readAsString(),
+      'x',
+    );
   });
 
   test('policy strategy, key and identity must match the SO release', () async {

@@ -9,8 +9,9 @@ import 'workspace.dart';
 /// Source identity is byte-exact: a CRLF checkout (Git for Windows defaults to
 /// `core.autocrlf=true`) yields a different fingerprint than an LF checkout of
 /// the same commit, and a patch built from the other line endings sees every
-/// file as changed. The baseline records them; patch explains native files
-/// that differ from the release only in line endings.
+/// file as changed. The baseline records them; patch tells files that differ
+/// from the release only in line endings apart (native files, assets and a
+/// bytecode host's Dart sources) and says how to check them out as built.
 Future<List<String>> crlfDartSources(String root) async {
   final found = <String>[];
   Future<void> visit(Directory directory) async {

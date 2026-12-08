@@ -29,11 +29,37 @@ void main() {
       abi: abi,
     );
     expect(request('android', 'armeabi-v7a').abi, 'armeabi-v7a');
-    expect(bundleTargetPlatform(request('android', 'arm64-v8a')), 'android-arm64');
-    expect(bundleTargetPlatform(request('android', 'armeabi-v7a')), 'android-arm');
+    expect(
+      bundleTargetPlatform(request('android', 'arm64-v8a')),
+      'android-arm64',
+    );
+    expect(
+      bundleTargetPlatform(request('android', 'armeabi-v7a')),
+      'android-arm',
+    );
     expect(bundleTargetPlatform(request('ios', 'ios-arm64')), 'ios');
   });
 
+  test('every step a patch tells a terminal has a name of its own', () {
+    // The steps run in one sequence: a strategy's step named as a shared
+    // one shows that name twice (`resources... lean-emit... resources...`).
+    final named = <String, List<String>>{};
+    for (final file in Directory('lib/src/cli/patch').listSync()) {
+      if (file is! File || !file.path.endsWith('.dart')) continue;
+      for (final m in RegExp(
+        r"""phase = '([^'$]+)'""",
+      ).allMatches(file.readAsStringSync())) {
+        named.putIfAbsent(m[1]!, () => []).add(p.basename(file.path));
+      }
+    }
+    expect(named, isNotEmpty);
+    // A step two producers share is one step; one beside the shared
+    // pipeline's is not.
+    final shared = named.entries
+        .where((e) => e.value.contains('pipeline.dart') && e.value.length > 1)
+        .map((e) => '${e.key}: ${e.value}');
+    expect(shared, isEmpty);
+  });
   test('nested comments and runtime interpolation are not rewritten', () {
     const source =
         '/* outer /* nested */ import "package:app/comment.dart"; */\n'
@@ -80,6 +106,7 @@ void main() {
     'package URI rewriting copies source and does not rewrite host dependency',
     () async {
       final root = (await Directory.systemTemp.createTemp('patch-remap-')).path;
+      addTearDown(() => Directory(root).delete(recursive: true));
       for (final name in ['app', 'host']) {
         await Directory(p.join(root, name, 'lib')).create(recursive: true);
         await File(p.join(root, name, 'lib/main.dart')).writeAsString(
@@ -116,6 +143,7 @@ void main() {
     'a package without lib/ is carried as an empty module package',
     () async {
       final root = (await Directory.systemTemp.createTemp('patch-remap-')).path;
+      addTearDown(() => Directory(root).delete(recursive: true));
       await Directory(p.join(root, 'icons/assets')).create(recursive: true);
       final config = p.join(root, 'config.json');
       await writeObject(config, {
@@ -137,6 +165,7 @@ void main() {
   );
   test('native package provenance sees changes outside Dart sources', () async {
     final root = (await Directory.systemTemp.createTemp('patch-native-')).path;
+    addTearDown(() => Directory(root).delete(recursive: true));
     await File(
       p.join(root, 'pubspec.yaml'),
     ).writeAsString('name: plugin\nversion: 1.0.0\nflutter:\n  plugin: {}\n');
@@ -182,6 +211,7 @@ void main() {
     'real Ed25519 envelope verifies and detects tampering without a private file',
     () async {
       final root = (await Directory.systemTemp.createTemp('patch-sign-')).path;
+      addTearDown(() => Directory(root).delete(recursive: true));
       final commands = Commands(root);
       final signer = testSigner(base64Encode(List.filled(32, 1)));
       final module = File(p.join(root, 'module.bc'));
@@ -233,7 +263,7 @@ void main() {
         ...hexBytes('302a300506032b6570032100'),
         ...base64Decode(signer.publicKey),
       ]);
-      final check = await commands.runResult('openssl', [
+      final check = await commands.runResult(toolCommand('openssl'), [
         'pkeyutl',
         '-verify',
         '-rawin',

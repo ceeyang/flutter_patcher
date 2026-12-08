@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../core.dart';
 import '../keys/keyring.dart';
+import '../keys/signer.dart';
 import '../patch/outputs.dart';
 import '../patch/package.dart';
 import '../project.dart';
@@ -50,8 +51,10 @@ ArgParser publishOptions() => ArgParser()
   ..addOption(
     'seq',
     help:
-        'File sequence; default the current Unix time in seconds. It must be '
-        'above the sequence of the file the store holds.',
+        'File sequence; default the current Unix time in seconds, or the '
+        'number after that of the store file when it is up to a minute '
+        'ahead. '
+        'It must be above the sequence of the file the store holds.',
   )
   ..addOption('receipt', help: 'New output JSON file for the result.');
 
@@ -66,9 +69,10 @@ Future<int> publishCommand(ArgResults args) async {
 /// as the patch file devices take and writes it to the project's store as
 /// `<fileName>`, replacing the file there only with a newer one. An output
 /// of a package of several hosts ([hostOutputs]) publishes each host's, in
-/// canonical ABI order, under one sequence: every file is sealed and checked
-/// against the store, and the publication confirmed once, before any is
-/// written. [confirm] asks the question ([confirmed]).
+/// canonical ABI order, under one sequence ([nextSequence] over the newest
+/// of their files in the store): every file is checked against the store
+/// and sealed, and the publication confirmed once, before any is written.
+/// [confirm] asks the question ([confirmed]).
 Future<Map<String, dynamic>> publication(
   ArgResults args, {
   Future<bool> Function(ArgResults args, String question) confirm = confirmed,
@@ -99,11 +103,12 @@ Future<Map<String, dynamic>> publication(
     '$directory is not a patch output: it has no patch.json. Pass the '
         'directory patch wrote, or drop --patch for the latest one.',
   );
-  final seq = args['seq'] == null
-      ? sequenceNow()
+  final requested = args['seq'] == null
+      ? null
       : int.tryParse(args['seq'] as String) ?? 0;
+  if (requested != null) checkSeq(requested);
   final single = hosts.length == 1 && hosts.single == directory;
-  String abiOf(_Sealed host) => p.basename(host.directory);
+  String abiOf(_Host host) => p.basename(host.directory);
 
   /// [step] for [host]; a failure names its ABI when the output has
   /// several hosts.
@@ -116,16 +121,16 @@ Future<Map<String, dynamic>> publication(
     }
   }
 
-  // Every host's file is sealed before any is written: a host whose key is
-  // not here fails the output, as it fails a host alone.
-  final sealed = <_Sealed>[];
+  // Every host's signer is ready before the store is read: a host whose key
+  // is not here fails the output, as it fails a host alone.
+  final prepared = <_Host>[];
   for (final host in hosts) {
-    sealed.add(await each(host, () => _seal(host, args, config, seq)));
+    prepared.add(await each(host, () => _host(host, args, config)));
   }
-  final cache = managedCache(null);
+  final cache = managedCache(null, buildTrees: false);
   await Directory(cache).create(recursive: true);
   final work = await RunWork.create(p.join(cache, 'publish'));
-  final results = <_Sealed, Map<String, dynamic>>{};
+  final results = <_Host, Map<String, dynamic>>{};
   try {
     final store = openPublishStore(
       Uri.parse(config.store),
@@ -134,7 +139,7 @@ Future<Map<String, dynamic>> publication(
     );
     // Every host is checked against the store before any file is written.
     final checked = <_Checked>[];
-    for (final host in sealed) {
+    for (final host in prepared) {
       final check = await each(
         host.directory,
         () => _check(host, store, config),
@@ -147,34 +152,74 @@ Future<Map<String, dynamic>> publication(
         if (check.done == null) check,
     ];
     if (pending.isNotEmpty) {
+      // One sequence for every file: numbered now, or right after the
+      // newest of these hosts' files in the store when that was numbered
+      // within this second or a little ahead of this clock.
+      final now = sequenceNow();
+      final next = [
+        for (final check in pending) nextSequence(now, check.current?.seq),
+      ];
+      final seq =
+          requested ??
+          (next.contains(null)
+              ? now
+              : next.fold<int>(now, (a, b) => b! > a ? b : a));
+      for (final check in pending) {
+        await each(check.host.directory, () async {
+          final name = check.host.name, current = check.current;
+          require(
+            current == null || seq > current.seq,
+            'PUBLISH_SEQUENCE_CONFLICT',
+            'The store holds $name numbered ${current?.seq}, which devices '
+                'may have taken already; this one would be $seq. Check '
+                'this computer\'s clock, or publish with --seq '
+                '${(current?.seq ?? 0) + 1}.',
+          );
+        });
+      }
+      checkSeq(seq);
+      // Every host's file is sealed before any is written.
+      final sealed = <_Checked, List<int>>{};
+      for (final check in pending) {
+        final host = check.host;
+        sealed[check] = await each(
+          host.directory,
+          () => sealOutputFile(
+            host.directory,
+            host.host['fingerprint']!,
+            withdrawal: host.withdraw,
+            signer: host.signer,
+            seq: seq,
+          ),
+        );
+      }
       final question = single
-          ? '${sealed.single.withdraw ? 'Withdraw the patch of' : 'Publish'} '
-                '${sealed.single.name} as $seq to ${config.store}?'
-          : 'Publish ${[
-              for (final check in pending)
-                check.sealed.withdraw
-                    ? 'the withdrawal ${check.sealed.name}'
-                    : check.sealed.name,
-            ].join(', ')} as $seq to ${config.store}?';
+          ? '${prepared.single.withdraw ? 'Withdraw the patch of' : 'Publish'} '
+                '${prepared.single.name} as $seq to ${config.store}?'
+          : 'Publish ${[for (final check in pending) check.host.withdraw ? 'the withdrawal ${check.host.name}' : check.host.name].join(', ')} as $seq to ${config.store}?';
       if (!await confirm(args, question)) {
         for (final check in pending) {
-          results[check.sealed] = {...check.summary, 'status': 'preview', 'seq': seq};
+          results[check.host] = {
+            ...check.summary,
+            'status': 'preview',
+            'seq': seq,
+          };
         }
       } else {
         final written = <String>[];
         for (final check in pending) {
-          final name = check.sealed.name;
+          final name = check.host.name;
           require(
-            await store.write(name, check.sealed.bytes, check.existing?.token),
+            await store.write(name, sealed[check]!, check.existing?.token),
             'PUBLISH_CONFLICT',
             single
                 ? '$name changed in the store while publishing; publish again.'
-                : '${abiOf(check.sealed)}: $name changed in the store while '
+                : '${abiOf(check.host)}: $name changed in the store while '
                       'publishing; publish again.'
                       '${written.isEmpty ? ' Nothing was written.' : ' Already written: ${written.join(', ')}.'}',
           );
-          written.add(abiOf(check.sealed));
-          results[check.sealed] = {
+          written.add(abiOf(check.host));
+          results[check.host] = {
             ...check.summary,
             'status': 'published',
             'seq': seq,
@@ -186,7 +231,7 @@ Future<Map<String, dynamic>> publication(
     await RunWork.finish(work);
   }
   final storeUri = Uri.parse(config.store);
-  for (final host in sealed) {
+  for (final host in prepared) {
     if (results[host]!['status'] == 'published' &&
         storeUri.scheme == 'file' &&
         !config.urlIsLocal) {
@@ -198,13 +243,13 @@ Future<Map<String, dynamic>> publication(
   }
   final Map<String, dynamic> result;
   if (single) {
-    result = results[sealed.single]!;
+    result = results[prepared.single]!;
   } else {
     final statuses = {for (final r in results.values) r['status']};
     result = {
       'status': statuses.length == 1 ? statuses.single : 'mixed',
       'patch': directory,
-      'publications': {for (final host in sealed) abiOf(host): results[host]},
+      'publications': {for (final host in prepared) abiOf(host): results[host]},
     };
   }
   if (receipt != null &&
@@ -215,31 +260,22 @@ Future<Map<String, dynamic>> publication(
   return result;
 }
 
-/// One host's patch output, sealed as the file devices take.
-class _Sealed {
-  _Sealed(
-    this.directory,
-    this.host,
-    this.withdraw,
-    this.signed,
-    this.bytes,
-    this.seq,
-  );
+/// One host's patch output, ready to seal as the file devices take.
+class _Host {
+  _Host(this.directory, this.host, this.withdraw, this.signer);
   final String directory;
   final Map<String, String> host;
-  final bool withdraw, signed;
-  final List<int> bytes;
-  final int seq;
+  final bool withdraw;
+  final Signer? signer;
   String get name => patchFileName(host);
 }
 
-/// Seals the draft, or a withdrawal of the host, of one host's output
-/// [directory] as [seq], signed when its host trusts a key.
-Future<_Sealed> _seal(
+/// The draft, or a withdrawal of the host, of one host's output
+/// [directory], with the signer of the key its host trusts, if any.
+Future<_Host> _host(
   String directory,
   ArgResults args,
   ProjectConfig config,
-  int seq,
 ) async {
   final report = await readObject(p.join(directory, 'patch.json'));
   final scope = report['scope'], patchKey = report['patch_key'];
@@ -253,7 +289,6 @@ Future<_Sealed> _seal(
   final withdraw =
       args['withdraw'] == true || report['status'] == 'withdrawal_created';
   final host = Map<String, String>.from(scope as Map);
-  checkSeq(seq);
   final signer = patchKey == '-'
       ? null
       : await Keyring(
@@ -261,35 +296,29 @@ Future<_Sealed> _seal(
           keyFile: args['key-file'] as String?,
           command: config.signingCommand,
         ).signer();
-  final bytes = await sealOutputFile(
-    directory,
-    host['fingerprint']!,
-    withdrawal: withdraw,
-    signer: signer,
-    seq: seq,
-  );
-  return _Sealed(directory, host, withdraw, signer != null, bytes, seq);
+  return _Host(directory, host, withdraw, signer);
 }
 
-/// A sealed host checked against the store: what it holds of the host's
-/// file, and [done] when the store holds this one already.
+/// A host checked against the store: what it holds of the host's file
+/// ([current], its header), and [done] when the store holds this one
+/// already.
 class _Checked {
-  _Checked(this.sealed, this.existing, this.summary, this.done);
-  final _Sealed sealed;
+  _Checked(this.host, this.existing, this.current, this.summary, this.done);
+  final _Host host;
   final StoredObject? existing;
+  final PatchHeader? current;
   final Map<String, dynamic> summary;
   final Map<String, dynamic>? done;
 }
 
-/// Whether the store may take [sealed]: it holds this file already, or
-/// none of its host's, or an older one.
+/// What the store holds of [host]'s file: this one already, none of its
+/// host's, or another, which the sequence must be above.
 Future<_Checked> _check(
-  _Sealed sealed,
+  _Host host,
   PublishStore store,
   ProjectConfig config,
 ) async {
-  final name = sealed.name, host = sealed.host, seq = sealed.seq;
-  final withdraw = sealed.withdraw;
+  final name = host.name, withdraw = host.withdraw;
   final existing = await store.read(name);
   PatchHeader? current;
   try {
@@ -304,9 +333,9 @@ Future<_Checked> _check(
     'action': withdraw ? 'withdraw' : 'publish',
     'file': name,
     'store': config.store,
-    'signed': sealed.signed,
+    'signed': host.signer != null,
   };
-  if (current != null && current.fingerprint == host['fingerprint']) {
+  if (current != null && current.fingerprint == host.host['fingerprint']) {
     // A sequence changes the payload too: compare the drafts it carries.
     final same = withdraw
         ? current.withdrawal
@@ -314,32 +343,25 @@ Future<_Checked> _check(
               sha256
                       .convert(
                         (await sealPatch(
-                          await PatchDraft.read(sealed.directory),
+                          await PatchDraft.read(host.directory),
                           seq: current.seq,
                         )).sublist(patchHeaderSize),
                       )
                       .toString() ==
                   current.payloadSha256;
     if (same) {
-      return _Checked(sealed, existing, summary, {
+      return _Checked(host, existing, current, summary, {
         ...summary,
         'status': 'already_published',
         'seq': current.seq,
       });
     }
   }
-  require(
-    current == null || seq > current.seq,
-    'PUBLISH_SEQUENCE_CONFLICT',
-    'The store holds $name numbered ${current?.seq}, which devices may '
-        'have taken already; this one would be $seq. Check this '
-        'computer\'s clock, or publish with --seq ${(current?.seq ?? 0) + 1}.',
-  );
-  return _Checked(sealed, existing, summary, null);
+  return _Checked(host, existing, current, summary, null);
 }
 
 Future<void> _requireNew(String path) async {
-  await rejectLinks(path);
+  await rejectLinks(path, what: 'Receipt path');
   require(
     !await File(path).exists(),
     'PUBLISH_CONFIG_INVALID',
@@ -351,7 +373,27 @@ Future<void> _requireNew(String path) async {
 /// before committing, and only preview when no one can answer.
 Future<bool> confirmed(ArgResults args, String question) async {
   if (args['yes'] == true) return true;
-  if (!stdin.hasTerminal) return false;
+  if (!_canAsk()) return false;
   stderr.write('$question [y/N] ');
-  return (stdin.readLineSync() ?? '').trim().toLowerCase() == 'y';
+  try {
+    return (stdin.readLineSync() ?? '').trim().toLowerCase() == 'y';
+  } on IOException {
+    // Input that cannot be read is no answer.
+    return false;
+  }
+}
+
+/// Whether standard input is a terminal someone can answer in. Windows
+/// reports its null device (`< NUL`, a detached CI step) as one, though it
+/// has no console mode and reading it fails; Dart on Linux and macOS calls
+/// every character device a terminal, `/dev/null` too, which has no
+/// terminal modes either.
+bool _canAsk() {
+  try {
+    if (!stdin.hasTerminal) return false;
+    stdin.echoMode;
+    return true;
+  } on IOException {
+    return false;
+  }
 }

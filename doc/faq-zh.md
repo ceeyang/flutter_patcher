@@ -88,7 +88,7 @@
 
 ### 在 Windows 上检出代码会影响 `patch` 的对比结果吗？
 
-会，当 Git 把换行符转换成 `CRLF` 时：文件与用 `LF` 构建的基线逐字节不同，`patch` 报告所有文件都有改动。解决方法见[错误码与排障](troubleshooting-zh.md)。
+可能会，而且两个方向都会。`patch` 把文件与构建宿主时的工作树逐字节对比，所以打补丁时的检出必须与那份工作树换行一致。Git for Windows 默认检出是 `CRLF`，在 Windows 上用 `flutter create` 创建的工程也是 `CRLF`；Linux、macOS 上的检出，或 `.gitattributes` 里写了 `eol=lf` 的检出，是 `LF`。宿主在 Linux 或 macOS 上构建、在 Windows 默认检出上打补丁会不一致；宿主在 Windows 上用 `CRLF` 文件构建、在 `LF` 检出上打补丁同样不一致。怎么对齐见[所有文件都显示有改动](troubleshooting-zh.md#所有文件都显示有改动)。
 
 ### 所有应用商店都允许热更新吗？
 

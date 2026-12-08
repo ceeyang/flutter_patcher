@@ -61,14 +61,19 @@ Future<int> baselineCommand(ArgResults args) async {
       return value!;
     }
 
-    final root = managedCache(args['cache-dir'] as String?);
+    // Baselines only: no build runs under this cache.
+    final root = managedCache(args['cache-dir'] as String?, buildTrees: false);
     final commands = Commands(root);
     final uri = args['baseline-store'] as String?;
     final offline = args['offline'] == true;
     final store = uri == null || (offline && Uri.parse(uri).scheme != 'file')
         ? null
         : BaselineStore.open(Uri.parse(uri), commands, offline: offline);
-    final repository = BaselineRepository(p.join(root, 'baselines'), store);
+    final repository = BaselineRepository(
+      p.join(root, 'baselines'),
+      store,
+      origin: uri,
+    );
     final sdk = args['flutter-sdk'] as String?;
     Map<String, dynamic> result;
     switch (args['action']) {

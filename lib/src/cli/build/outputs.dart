@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../core.dart';
@@ -154,4 +155,117 @@ Future<(String, String)> _identity(
     'Cannot read the ${package.noun}\'s package and versionCode.',
   );
   return (id!, versionCode!);
+}
+
+/// The receipt field, inside `build_inputs`, that holds an SO host's
+/// [dartSourcesDigest].
+const dartSourcesKey = 'dart_sources_sha256';
+
+/// A digest of every Dart source `flutter build` compiled into the libapp.so
+/// of the build copy [project], whose package config is [packages]: null
+/// when the build does not tell them all.
+///
+/// The sources are those the compiler read (the depfile of Flutter's kernel
+/// step): the application, every package, the generated entry and Flutter's
+/// plugin registrant. Each is named by its package and its path in it, and
+/// each package by the language version it compiles as, so the digest is
+/// the same wherever, and as whichever user, the same sources are built.
+///
+/// libapp.so itself is not: Flutter compiles the entry and the registrant
+/// under their file URIs, so it holds the directory of its build, and the
+/// Flutter Gradle plugin passes no `--filesystem-root` on. An SO host
+/// records this digest, and a rebuild with the same digest and the host's
+/// own build inputs is the host's code, whatever its bytes.
+///
+/// [caseInsensitive] is whether paths are compared without regard to case,
+/// as on Windows; the names in the digest keep the case they have.
+Future<String?> dartSourcesDigest(
+  String project,
+  String packages, {
+  bool? caseInsensitive,
+}) async {
+  final fold = caseInsensitive ?? Platform.isWindows;
+  final builds = Directory(p.join(project, '.dart_tool', 'flutter_build'));
+  if (!await builds.exists()) return null;
+  final depfiles = [
+    await for (final entry in builds.list(followLinks: false))
+      if (entry is Directory)
+        File(p.join(entry.path, 'kernel_snapshot_program.d')),
+  ].where((file) => file.existsSync()).toList();
+  if (depfiles.length != 1) return null;
+  final sources = _depfileInputs(await depfiles.single.readAsString());
+  if (sources.isEmpty) return null;
+
+  String normal(String path) => p.normalize(p.absolute(path));
+  String key(String path) => fold ? path.toLowerCase() : path;
+
+  final config = File(packages).absolute;
+  // Longest root first: a package inside another's directory owns its files.
+  final roots = <(String, String, String)>[
+    for (final row in (await readObject(config.path))['packages'] as List)
+      (
+        '${normal(config.uri.resolve('${(row['rootUri'] as String).replaceFirst(RegExp(r'/+$'), '')}/').toFilePath())}${p.separator}',
+        row['name'] as String,
+        '${row['languageVersion']}',
+      ),
+  ]..sort((a, b) => b.$1.length.compareTo(a.$1.length));
+  final lines = <String>{};
+  for (final source in sources) {
+    final path = normal(source);
+    final root = roots
+        .where((r) => key(path).startsWith(key(r.$1)))
+        .firstOrNull;
+    if (root == null || !await File(source).exists()) return null;
+    lines
+      ..add('language ${root.$2} ${root.$3}')
+      ..add(
+        '${root.$2}/${p.split(path.substring(root.$1.length)).join('/')} '
+        '${await hashFile(source)}',
+      );
+  }
+  return sha256
+      .convert(utf8.encode((lines.toList()..sort()).join('\n')))
+      .toString();
+}
+
+/// The inputs a depfile names: paths separated by spaces, after the output
+/// and its colon, with a backslash before each space and backslash of a
+/// path.
+List<String> _depfileInputs(String text) {
+  final tokens = <String>[];
+  final token = StringBuffer();
+  for (var i = 0; i < text.length; i++) {
+    final c = text[i];
+    if (c == r'\' && i + 1 < text.length && !'\r\n'.contains(text[i + 1])) {
+      token.write(text[++i]);
+    } else if (' \r\n'.contains(c) || c == r'\') {
+      if (token.isNotEmpty) tokens.add(token.toString());
+      token.clear();
+    } else {
+      token.write(c);
+    }
+  }
+  if (token.isNotEmpty) tokens.add(token.toString());
+  final colon = tokens.indexWhere((t) => t.endsWith(':'));
+  return colon < 0 ? const [] : tokens.sublist(colon + 1);
+}
+
+/// Whether the build copy [project] compiled exactly the Dart sources the
+/// host of [receipt] was built from. False for a host built before the
+/// digest was recorded: only its libapp.so tells, and that names the
+/// directory it was built in.
+Future<bool> compiledHostSources(
+  Map<String, dynamic> receipt,
+  String project,
+  String packages,
+) async =>
+    recordedDartSources(receipt, await dartSourcesDigest(project, packages));
+
+/// Whether [digest] (a [dartSourcesDigest]) is the one the host of
+/// [receipt] recorded. False for a host built before the digest was
+/// recorded, or a null [digest].
+bool recordedDartSources(Map<String, dynamic> receipt, String? digest) {
+  final inputs = receipt['build_inputs'];
+  final recorded = inputs is Map ? inputs[dartSourcesKey] : null;
+  return recorded is String && digest == recorded;
 }

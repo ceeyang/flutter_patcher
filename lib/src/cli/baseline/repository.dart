@@ -48,13 +48,64 @@ typedef Verify = Future<Map<String, dynamic>> Function(
 /// Cache layout under [cache]: legacy baselines at `<fp>/`, schema 5 objects
 /// at `compile/<fp>/` and `release/<flavor>-<versionCode>-<abi>/`. The cache
 /// is shared by every project and store, so a release entry is trusted only
-/// offline; with a store it must equal the stored object.
+/// offline; with a store it must equal the stored object. A slot names no
+/// application: two apps each have a `default-1-arm64-v8a`, in their own
+/// stores. So `release/<slot>.origin` records the store an entry was last
+/// verified against, and without a store only the entry of the project's own
+/// store ([origin]) is used.
 class BaselineRepository {
   final String cache;
   final BaselineStore? store;
   final BaselineArchive archive;
-  BaselineRepository(this.cache, this.store, {BaselineArchive? archive})
-    : archive = archive ?? BaselineArchive();
+
+  /// The address of the store this project keeps its baselines in, also
+  /// when it cannot be read now ([store] is null offline); null when the
+  /// caller names none.
+  final String? origin;
+  BaselineRepository(
+    this.cache,
+    this.store, {
+    BaselineArchive? archive,
+    String? origin,
+  }) : archive = archive ?? BaselineArchive(),
+       origin = origin == null
+           ? null
+           : (Uri.tryParse(origin)?.toString() ?? origin).replaceFirst(
+               RegExp(r'/+$'),
+               '',
+             );
+
+  File _originFile(String slot) =>
+      File(p.join(cache, 'release', '$slot.origin'));
+
+  /// Records that the cached release of [slot] is the one in [origin].
+  Future<void> _markOrigin(String slot) async {
+    if (origin == null || store == null) return;
+    final file = _originFile(slot);
+    await rejectLinks(file.path);
+    await file.parent.create(recursive: true);
+    await file.writeAsString('$origin\n', flush: true);
+  }
+
+  /// Makes way at [target] for the store's object, which differs from the
+  /// sound entry cached there. A release slot last verified against another
+  /// store is another application's host of the same flavor and
+  /// versionCode, as every new project has a `default-1`: a cache entry
+  /// like any other, which its own project fetches again, so it is dropped.
+  /// An entry of this project's own store that no longer equals the stored
+  /// object is kept aside for diagnosis, as an entry that does not verify is.
+  Future<void> _evict(String target) async {
+    final slot = p.basename(target);
+    final marker = _originFile(slot);
+    final foreign =
+        origin != null &&
+        p.equals(p.dirname(target), p.join(cache, 'release')) &&
+        await marker.exists() &&
+        (await marker.readAsString()).trim() != origin;
+    if (!foreign) return quarantine(target);
+    await Directory(target).deleteRetry(recursive: true);
+    await pruneQuarantined(target);
+  }
 
   /// Runs [action] in a new staging directory under [cache], removed when it
   /// returns; one a killed process left behind goes after [RunWork.abandoned].
@@ -78,12 +129,16 @@ class BaselineRepository {
   }
 
   /// Absence decides what is read or written, so a store must report a
-  /// missing object as absent rather than as an access error.
+  /// missing object as absent rather than as an access error. A file store
+  /// does: its access errors are its own to explain.
   Future<bool> lookup(String name, String destination) async {
     try {
       return await remote().get(name, destination);
     } on Failure catch (e) {
-      if (e.code != 'BASELINE_STORE_UNREACHABLE') rethrow;
+      if (e.code != 'BASELINE_STORE_UNREACHABLE' ||
+          remote() is FileBaselineStore) {
+        rethrow;
+      }
       throw Failure(
         e.code,
         'Cannot tell whether $name exists: ${e.message} The store must report a missing object as HTTP 404 or S3 NoSuchKey (an S3 role needs s3:ListBucket).',
@@ -167,7 +222,7 @@ class BaselineRepository {
       );
       if (cached != null) {
         if (canonical(cached) == canonical(stored)) return target;
-        await quarantine(target);
+        await _evict(target);
       }
       await Directory(p.dirname(target)).create(recursive: true);
       await Directory(unpacked).renameRetry(target);
@@ -209,8 +264,34 @@ class BaselineRepository {
     String flavor,
     String versionCode,
     String abi,
-  ) {
+  ) async {
     final slot = releaseSlot(flavor, versionCode, abi);
+    // Offline the entry is all there is: one last verified against another
+    // store is another application's host, and is left for that one.
+    final marker = _originFile(slot);
+    if (store == null && origin != null && await marker.exists()) {
+      final from = (await marker.readAsString()).trim();
+      require(
+        from == origin,
+        'BASELINE_NOT_FOUND',
+        'No baseline of this project for release-$slot is cached: the cached '
+            'one is from another baseline store ($from), so it is another '
+            'app\'s host, and this project\'s store ($origin) cannot be read '
+            'offline. Run once without --offline, or check '
+            '--flavor/--version-code.',
+      );
+    }
+    final root = await _fetchReleaseObject(slot, flavor, versionCode, abi);
+    if (root != null) await _markOrigin(slot);
+    return root;
+  }
+
+  Future<String?> _fetchReleaseObject(
+    String slot,
+    String flavor,
+    String versionCode,
+    String abi,
+  ) {
     return obtain(
       'release-$slot',
       p.join(cache, 'release', slot),
@@ -369,6 +450,7 @@ class BaselineRepository {
         staging,
       ),
     );
+    await _markOrigin(slot);
     return {
       ...summary,
       'release_status': release['status'],
@@ -484,6 +566,7 @@ class BaselineRepository {
         staging,
       ),
     );
+    await _markOrigin(slot);
     return {
       'status': 'baseline_archived',
       'baseline_schema': 5,
@@ -583,15 +666,16 @@ class BaselineRepository {
   ) async {
     await rejectLinks(target);
     if (await Directory(target).exists()) {
+      Map<String, dynamic>? prior;
       try {
-        final prior = kind == 'compile'
+        prior = kind == 'compile'
             ? await verifyCompile(target)
             : await verifyReleaseObject(target);
         if (canonical(prior) == canonical(manifest)) return;
       } on Failure {
         // Quarantined below.
       }
-      await quarantine(target);
+      await (prior == null ? quarantine(target) : _evict(target));
     }
     await Directory(p.dirname(target)).create(recursive: true);
     await Directory(dir).renameRetry(target);

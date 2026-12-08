@@ -250,6 +250,7 @@ void main() {
 
     test('a file is passed by its path and left in place', () async {
       final dir = await Directory.systemTemp.createTemp('fp-api-');
+      addTearDown(() => dir.delete(recursive: true));
       final file = File('${dir.path}/$fileName')
         ..writeAsBytesSync(patchFile(42, 500));
       expect((await FlutterPatcher.applyPatchFile(file.path)).ok, isTrue);

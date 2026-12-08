@@ -6,6 +6,7 @@ import 'package:flutter_patcher/src/cli/core.dart';
 import 'package:flutter_patcher/src/cli/baseline/archive.dart';
 import 'package:flutter_patcher/src/cli/baseline/repository.dart';
 import 'package:flutter_patcher/src/cli/baseline/store.dart';
+import 'package:flutter_patcher/src/cli/patch_command.dart';
 
 import 'baseline_test.dart' as base;
 import 'release_fixture.dart';
@@ -67,6 +68,267 @@ void main() {
           null,
         ).resolve('prod', '42')).releaseSha,
         a['release']['manifest_sha256'],
+      );
+    });
+
+    test('offline, a slot cached from another app\'s store is not this '
+        'project\'s baseline', () async {
+      // Two apps, each with a default-1 host, in their own stores.
+      const storeA = 's3://bucket/app-a/baselines/',
+          storeB = 's3://bucket/app-b/baselines';
+      final cache = f.repository.cache;
+      final a = BaselineRepository(cache, f.store, origin: storeA);
+      final saved = await a.save(
+        f.input,
+        base.buildMetadata(),
+        flavor: 'prod',
+        versionCode: '42',
+      );
+      // App B, offline: the cached slot is A's host, and stays A's.
+      await expectLater(
+        BaselineRepository(cache, null, origin: storeB).resolve('prod', '42'),
+        throwsA(
+          isA<Failure>()
+              .having((e) => e.code, 'code', 'BASELINE_NOT_FOUND')
+              .having(
+                (e) => e.message,
+                'message',
+                allOf(
+                  contains('another baseline store'),
+                  contains('app-a'),
+                  contains('--offline'),
+                ),
+              ),
+        ),
+      );
+      expect(await quarantined(p.dirname(saved['release']['cache'])), false);
+      // App A, offline, written with or without the final slash.
+      for (final origin in [storeA, 's3://bucket/app-a/baselines']) {
+        expect(
+          (await BaselineRepository(
+            cache,
+            null,
+            origin: origin,
+          ).resolve('prod', '42')).releaseSha,
+          saved['release']['manifest_sha256'],
+        );
+      }
+      // A fetch records the store as a save does.
+      final fresh = p.join(f.temp.path, 'fresh');
+      await BaselineRepository(
+        fresh,
+        f.store,
+        origin: storeA,
+      ).resolve('prod', '42');
+      await expectLater(
+        BaselineRepository(fresh, null, origin: storeB).resolve('prod', '42'),
+        fails('BASELINE_NOT_FOUND'),
+      );
+      // An entry cached before stores were recorded is used as it was.
+      final old = p.join(f.temp.path, 'old');
+      await BaselineRepository(old, f.store).resolve('prod', '42');
+      expect(
+        (await BaselineRepository(
+          old,
+          null,
+          origin: storeB,
+        ).resolve('prod', '42')).releaseSha,
+        saved['release']['manifest_sha256'],
+      );
+    });
+
+    test('two apps that take turns in one slot leave nothing behind: the '
+        'other app\'s cached host is no invalid data', () async {
+      // Each app has a prod-42 host in its own store, as two new projects
+      // each have a default-1.
+      final cache = f.repository.cache;
+      final storeB = p.join(f.temp.path, 'store-b');
+      await Directory(storeB).create();
+      final a = BaselineRepository(cache, f.store, origin: 'file:///a/');
+      final b = BaselineRepository(
+        cache,
+        FileBaselineStore(storeB),
+        origin: 'file:///b/',
+      );
+      final savedA = await a.save(
+        f.input,
+        base.buildMetadata(),
+        flavor: 'prod',
+        versionCode: '42',
+      );
+      await f.nativeChange('42');
+      // A build of B replaces A's entry, and each patch the other's.
+      final savedB = await b.save(
+        f.input,
+        base.buildMetadata(),
+        flavor: 'prod',
+        versionCode: '42',
+      );
+      final release = p.dirname(savedA['release']['cache'] as String);
+      expect(await quarantined(release), false);
+      for (var turn = 0; turn < 3; turn++) {
+        expect(
+          (await a.resolve('prod', '42')).releaseSha,
+          savedA['release']['manifest_sha256'],
+        );
+        expect(
+          (await b.resolve('prod', '42')).releaseSha,
+          savedB['release']['manifest_sha256'],
+        );
+      }
+      expect(await quarantined(release), false);
+      // One store whose object is no longer what was cached from it is not
+      // two apps: that entry is kept aside.
+      await File(p.join(f.input, 'libapp.so')).writeAsString('replaced');
+      await base.writeReceipt(
+        f.input,
+        versionCode: '42',
+        overrides: {'apk_sha256': 'c' * 64},
+      );
+      final other = p.join(f.temp.path, 'store-c');
+      await Directory(other).create();
+      await BaselineRepository(
+        p.join(f.temp.path, 'cache-c'),
+        FileBaselineStore(other),
+      ).save(f.input, base.buildMetadata(), flavor: 'prod', versionCode: '42');
+      for (final file in Directory(other).listSync().whereType<File>()) {
+        await file.copy(p.join(storeB, p.basename(file.path)));
+      }
+      await b.resolve('prod', '42');
+      expect(await quarantined(release), true);
+    });
+
+    test('entries kept aside are bounded: only the newest stay', () async {
+      final saved = await f.save('42');
+      final cached = saved['release']['cache'] as String;
+      Future<List<String>> aside() async => [
+        for (final e in await Directory(p.dirname(cached)).list().toList())
+          if (e.path.contains('.invalid-')) p.basename(e.path),
+      ]..sort();
+      // What an older flutter_patcher left: one for every switch of app.
+      for (var i = 0; i < 12; i++) {
+        await Directory('$cached.invalid-${1000 + i}').create();
+      }
+      // Another slot's are not this slot's to count or remove.
+      await Directory(p.join(p.dirname(cached), 'prod-7-arm64-v8a.invalid-5'))
+          .create();
+      await File(p.join(cached, 'libapp.so')).writeAsString('tampered');
+      await f.repository.resolve('prod', '42');
+      final kept = await aside();
+      expect(kept, hasLength(keepQuarantined + 1));
+      expect(kept, contains('prod-7-arm64-v8a.invalid-5'));
+      // The newest: the one just made, and the latest of the old ones.
+      expect(kept, contains('prod-42-arm64-v8a.invalid-1011'));
+      expect(kept, isNot(contains('prod-42-arm64-v8a.invalid-1000')));
+      expect(
+        kept
+            .where((name) => name.startsWith('prod-42-'))
+            .map((name) => int.parse(name.split('.invalid-').last)),
+        contains(greaterThan(1011)),
+      );
+    });
+
+    test('patch --offline still reads a file store, which decides whose host '
+        'a cached slot is', () async {
+      final saved = await f.save('42');
+      final commands = Commands(f.temp.path);
+      final cache = p.join(f.temp.path, 'shared');
+      await Directory(cache).create();
+      // App A patched: the shared cache holds its prod-42.
+      final a = patchBaselines(
+        cache,
+        Uri.directory(f.storePath).toString(),
+        commands,
+        offline: true,
+      );
+      expect(
+        (await a.resolve('prod', '42')).releaseSha,
+        saved['release']['manifest_sha256'],
+      );
+      // App B has no host of that slot in its own store.
+      final storeB = p.join(f.temp.path, 'store-b');
+      await Directory(storeB).create();
+      final b = patchBaselines(
+        cache,
+        Uri.directory(storeB).toString(),
+        commands,
+        offline: true,
+      );
+      expect(b.store, isA<FileBaselineStore>());
+      await expectLater(
+        b.resolve('prod', '42'),
+        throwsA(
+          isA<Failure>()
+              .having((e) => e.code, 'code', 'BASELINE_NOT_FOUND')
+              .having((e) => e.message, 'message', contains('prod-42')),
+        ),
+      );
+      // A remote store cannot be read offline: the cache alone serves.
+      expect(
+        patchBaselines(
+          cache,
+          's3://bucket/baselines',
+          commands,
+          offline: true,
+        ).store,
+        isNull,
+      );
+    });
+
+    test('patch of a project never built finds no host, online or offline; '
+        'a named file store that does not exist is a wrong path', () async {
+      final commands = Commands(f.temp.path);
+      final cache = p.join(f.temp.path, 'shared');
+      await Directory(cache).create();
+      // Another app's prod-42 sits in the shared cache.
+      await f.save('42');
+      await patchBaselines(
+        cache,
+        Uri.directory(f.storePath).toString(),
+        commands,
+        offline: true,
+      ).resolve('prod', '42');
+      // This project has never run build: its own store was never made.
+      final own = p.join(f.temp.path, 'app', '.flutter_patcher', 'baselines');
+      for (final offline in [true, false]) {
+        await expectLater(
+          patchBaselines(
+            cache,
+            Uri.directory(own).toString(),
+            commands,
+            offline: offline,
+            inProject: true,
+          ).resolve('prod', '42'),
+          throwsA(
+            isA<Failure>()
+                .having((e) => e.code, 'code', 'BASELINE_NOT_FOUND')
+                .having(
+                  (e) => e.message,
+                  'message',
+                  allOf(contains('not been built'), contains('build')),
+                ),
+          ),
+        );
+      }
+      expect(await Directory(own).exists(), false);
+      // Named with --baseline-store or baseline_store, a missing directory
+      // is a store that cannot be read, not one that is empty.
+      await expectLater(
+        patchBaselines(
+          cache,
+          Uri.directory(own).toString(),
+          commands,
+          offline: true,
+        ).resolve('prod', '42'),
+        throwsA(
+          isA<Failure>()
+              .having((e) => e.code, 'code', 'BASELINE_STORE_UNREACHABLE')
+              .having(
+                (e) => e.message,
+                'message',
+                allOf(contains('does not exist'), isNot(contains('S3'))),
+              ),
+        ),
       );
     });
 

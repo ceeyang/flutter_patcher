@@ -4,17 +4,29 @@
 
 > Change one line of text in a Flutter app and see the change reach an Android phone as a patch, without reinstalling the app.
 
-Everything here runs on your computer and a phone connected over USB, so you need no server and no signing key. It takes about 15 minutes, including a few minutes for the first download of the engine. For an iPhone, see [Differences on iOS](#differences-on-ios).
+Everything here runs on your computer and a phone connected over USB, so you need no server and no signing key. For an iPhone, see [Differences on iOS](#differences-on-ios).
+
+How long it takes depends mostly on your network. The first `doctor` and the first `build android` download about 4 GB into `~/.flutter_patcher` (the engine, the tools, Gradle dependencies), and Gradle installs the NDK 27.0.12077973 and CMake 3.22.1 the plugin needs into your Android SDK, about 2 GB more (another 2 GB or so for NDK 28.2.13676358, the app's own, if it is not installed). At about 10 MB/s that is some 15 minutes in all; at about 1 MB/s, an hour or more. In a terminal, the first `doctor` and the first `build` stay on one `flutter_patcher: <step>...` line for a long time: they are downloading, not stuck. Later runs take a few minutes.
 
 ## Before you start
 
 | You need | How to check |
 |---|---|
-| Linux x64, Windows x64 or an Apple Silicon Mac, with Git | `git --version` |
-| Flutter 3.47.0 to 3.50.1 on your `PATH` | `flutter --version` |
+| Linux x64, Windows x64 or an Apple Silicon Mac, with Git; on Linux also `curl`, `unzip`, `xz-utils` and `zip`, which Flutter itself needs | `git --version`; on Ubuntu, `sudo apt install curl git unzip xz-utils zip` |
+| Flutter 3.47.0 to 3.50.1 on your `PATH`. A newer stable (such as 3.50.2) is not supported and `doctor` refuses it; see below | `flutter --version` |
+| JDK 17 or later (the one bundled with Android Studio will do) | `java -version`, or the Java line of `flutter doctor -v` |
+| An Android SDK with platform-tools, a platform and build-tools, all its licences accepted, in a directory you can write: the first build installs the NDK and CMake there | `sdkmanager --licenses` (or `flutter doctor --android-licenses`); the `android_sdk` check of `doctor` looks |
 | An `arm64-v8a` Android phone on Android 9 or later, with USB debugging on. A 32-bit (`armeabi-v7a`) phone works too, with `build android --target-platform android-arm`; see [Android 32-bit and 64-bit](android-abis.md) | `adb devices` lists it |
 | A Flutter project whose `pubspec.yaml` `version` has a build number, such as `1.0.0+1` | Projects from `flutter create` do |
-| Access to GitHub on the first run | The engine and tools download from there once |
+| Access on the first run to GitHub (flutter_patcher's engine and tools), Google's storage and downloads (`storage.googleapis.com`, `dl.google.com`: the Dart SDK, Flutter's engine, Android components), and the Gradle and Maven repositories (`services.gradle.org`, `repo.maven.apache.org`, `maven.google.com`) | Downloads happen on the first run only; later runs read the cache |
+
+**Install Flutter 3.50.1, not the latest stable.** The Flutter website offers the latest stable, which may be newer than flutter_patcher supports. To install a given version, use one of:
+
+- [fvm](https://fvm.app): `fvm install 3.50.1`, then put `~/fvm/versions/3.50.1/bin` (`%USERPROFILE%\fvm\versions\3.50.1\bin` on Windows) first on your `PATH`, or run `fvm use 3.50.1` in the project and use `fvm flutter` and `fvm dart`.
+- The [Flutter SDK archive](https://docs.flutter.dev/install/archive): download the 3.50.1 archive, extract it and add its `flutter/bin` to your `PATH`.
+- Git: `git clone -b 3.50.1 https://github.com/flutter/flutter.git`.
+
+**If `~/.flutter_patcher` does not fit**: the cache grows past 4 GB. On a small system disk, create it on another disk and link it back into your home with a symbolic link (a directory junction, `mklink /J`, on Windows), such as `ln -s /data/flutter_patcher ~/.flutter_patcher`. See the [CLI reference](cli.md#directories).
 
 ## Step 1: Add the dependency
 
@@ -24,7 +36,7 @@ dart run flutter_patcher init
 dart run flutter_patcher doctor
 ```
 
-The last line of `doctor` should start with `Toolchain ready.` If it fails, look up its error code in [Troubleshooting](troubleshooting.md).
+The last line of `doctor` should start with `Toolchain ready`. If a line above says `[warning] android_sdk`, install the Android SDK and accept its licences as it says first, or `build android` in the next step fails. If `doctor` fails, look up its error code in [Troubleshooting](troubleshooting.md).
 
 Then change `lib/main.dart`:
 

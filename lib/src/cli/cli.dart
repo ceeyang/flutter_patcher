@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import 'core.dart';
 import 'sdk/abis.dart';
+import 'sdk/android.dart';
 import 'sdk/artifacts.dart';
 import 'sdk/host.dart';
 import 'sdk/environment.dart';
@@ -226,6 +227,12 @@ ArgParser parser() {
     ..addCommand('interface', interfaces);
 }
 
+/// A failure of `build` found before the command ran. It is reported as
+/// every failure of build is: one line of JSON.
+class _BuildFailure extends Failure {
+  _BuildFailure(super.code, super.message);
+}
+
 /// [arguments] parsed by [parser]. A `--` is no argument: build takes
 /// every option it passes on to `flutter build` itself. An option build does
 /// not take fails with why ([unknownBuildOption]).
@@ -240,7 +247,7 @@ ArgResults parseArguments(ArgParser parser, List<String> arguments) {
     if (error.commands.firstOrNull == 'build' &&
         name != null &&
         error.message.startsWith('Could not find an option')) {
-      throw Failure('BUILD_CONFIG_INVALID', unknownBuildOption(name));
+      throw _BuildFailure('BUILD_CONFIG_INVALID', unknownBuildOption(name));
     }
     rethrow;
   }
@@ -286,11 +293,19 @@ Future<int> runCli(List<String> arguments) async {
     if (parsed.command!.name == 'init') {
       try {
         return await initCommand(parsed.command!);
-      } on IOException {
-        throw Failure(
+      } on IOException catch (error) {
+        // The path that could not be written and the OS's reason; a full
+        // disk is DISK_FULL, as for every command.
+        final failure = unexpectedFailure(
           'KEYS_IO_ERROR',
-          'Initialization failed; check the permissions of the project and '
-              'of ~/.flutter_patcher.',
+          'Initialization',
+          error,
+        );
+        if (failure.code != 'KEYS_IO_ERROR') throw failure;
+        throw Failure(
+          failure.code,
+          '${failure.message} Check the permissions of the project and of '
+          '~/.flutter_patcher.',
         );
       }
     }
@@ -305,11 +320,10 @@ Future<int> runCli(List<String> arguments) async {
         return await publishCommand(parsed.command!);
       } on Failure {
         rethrow;
-      } catch (_) {
-        throw Failure(
-          'PUBLISH_FAILED',
-          'Publication failed; check the configuration and the store.',
-        );
+      } catch (error) {
+        // A file system error names its path and the reason (a cache or a
+        // store that cannot be written); other errors only their type.
+        throw unexpectedFailure('PUBLISH_FAILED', 'Publication', error);
       }
     }
     require(
@@ -327,6 +341,16 @@ Future<int> runCli(List<String> arguments) async {
   } on FormatException catch (error) {
     stderr.writeln('USAGE_ERROR: ${error.message}');
     return 2;
+  } on _BuildFailure catch (error) {
+    stderr.writeln(
+      jsonEncode({
+        'command': 'build',
+        'status': 'failed',
+        'code': error.code,
+        'message': error.message,
+      }),
+    );
+    return 2;
   } on Failure catch (error) {
     stderr.writeln(error);
     return 2;
@@ -342,6 +366,32 @@ String apkEngineMessage(List<AndroidAbi> abis) {
       '${several ? 'hashes match' : 'hash matches'} the selected engine '
       'manifest${several ? 's' : ''}';
 }
+
+/// What `doctor` tells a terminal of the checks that take time.
+const _doctorSteps = {
+  'host': 'checking the build host',
+  'cache_path': 'checking the cache directory',
+  'flutter_sdk': 'checking the Flutter SDK',
+  'supported_version': 'reading the artifact index',
+  'engine_artifacts': 'getting the engine (downloaded on the first run)',
+  'tools_artifacts': 'getting the tools (downloaded on the first run)',
+  'parallel_sdk':
+      'preparing the Flutter SDK copy and Maven mirror (several minutes on '
+      'the first run)',
+  'tool_smoke': 'running the tools',
+  'yaml_cache': 'generating the SDK interface files (minutes on the first run)',
+  'engine_pair': 'compiling a test snapshot with the engine',
+  'ios_engine_artifacts':
+      'getting the iOS engine (downloaded on the first run)',
+  'ios_sdk': 'preparing the iOS engine in the Flutter SDK copy',
+  'xcode': 'checking Xcode',
+  'interface': 'generating the host interface',
+  'project_keys': 'checking the project keys',
+  'baseline_store': 'checking the baseline store',
+  'baseline_files': 'checking the baseline',
+  'release_baseline': 'checking the release baseline',
+  'apk_engine': 'checking the engine in the APK',
+};
 
 Future<int> doctor(ArgResults args, {bool generateInterface = false}) async {
   final checks = <Map<String, dynamic>>[];
@@ -361,6 +411,9 @@ Future<int> doctor(ArgResults args, {bool generateInterface = false}) async {
     String message,
   ) async {
     current = id;
+    // A first run downloads and prepares for many minutes; a terminal is
+    // told which step it is at.
+    progress(_doctorSteps[id] ?? id);
     await action();
     checks.add({'id': id, 'status': 'passed', 'message': message});
   }
@@ -398,34 +451,33 @@ Future<int> doctor(ArgResults args, {bool generateInterface = false}) async {
       await interfaceRequest.validate();
     }
     final host = requireSupportedHost();
-    final cache = managedCache(args['cache-dir'] as String?);
-    await rejectLinks(cache);
-    final commands = Commands(cache);
     await check('host', () async {
       report['host'] = {'os': host.os, 'arch': host.arch};
     }, 'Build host ${host.key}');
     final project = args.options.contains('project')
         ? args['project'] as String?
         : null;
+    // The checks build and patch make of their cache, in the same place,
+    // and what they then do first: make it and open its lock. One check,
+    // so a cache that cannot be written is one failure. A link in the
+    // cache's own directories is this check's failure too, not that of the
+    // later check that first reads there (the index, for supported_version).
+    late final String cache;
     await check('cache_path', () async {
-      // Build passes cache paths inside comma-separated compiler options, and
-      // deep Gradle trees under a long cache root overrun MAX_PATH on Windows.
-      require(
-        !cache.contains(',') && !cache.contains('\n'),
-        'CONFIG_INVALID',
-        'Cache path cannot contain commas or newlines; select --cache-dir.',
-      );
-      require(
-        !host.isWindows || cache.length <= 80,
-        'CONFIG_INVALID',
-        'Cache path is ${cache.length} characters, above the 80 Windows path limits allow; select a shorter --cache-dir under the project\'s .dart_tool/flutter_patcher.',
-      );
+      cache = managedCache(args['cache-dir'] as String?, project: project);
+      await rejectLinks(cache);
+      try {
+        await Directory(cache).create(recursive: true);
+        await rejectLinksWithin(cache);
+        await rejectLinks(p.join(cache, 'doctor.lock'));
+        lock = await File(p.join(cache, 'doctor.lock'))
+            .open(mode: FileMode.append);
+      } on FileSystemException catch (error) {
+        throw unexpectedFailure('DOCTOR_FAILED', 'Preparing the cache', error);
+      }
     }, 'Cache path usable');
-
-    await Directory(cache).create(recursive: true);
-    await rejectLinks(p.join(cache, 'doctor.lock'));
-    lock = await File(p.join(cache, 'doctor.lock')).open(mode: FileMode.append);
-    await lock.lock(FileLock.blockingExclusive);
+    final commands = Commands(cache);
+    await lock!.lock(FileLock.blockingExclusive);
     final base = Uri.parse(args['artifacts-url'] as String);
     final index = Uri.parse(args['index-url'] as String);
     Downloads.validateUri(base);
@@ -529,6 +581,7 @@ Future<int> doctor(ArgResults args, {bool generateInterface = false}) async {
             'android-arm hosts cannot be built.',
       );
     } else {
+      progress('checking the armeabi-v7a engine (downloaded on the first run)');
       try {
         final v7aEngine = await store.obtain(v7a.engineKind, sdk);
         final engines = {AndroidAbi.arm64: engine, v7a: v7aEngine};
@@ -553,6 +606,19 @@ Future<int> doctor(ArgResults args, {bool generateInterface = false}) async {
         });
       }
     }
+    // build android needs these. A warning only: a computer may build for
+    // iOS alone. Nothing is installed, and no device tool started.
+    current = 'android_sdk';
+    progress('checking the Android SDK');
+    final android = androidReadiness(
+      host,
+      configured: await configuredAndroidSdk(commands, sdk.flutter),
+    );
+    checks.add({
+      'id': 'android_sdk',
+      'status': android.ready ? 'passed' : 'warning',
+      'message': android.message,
+    });
     // build ios needs these; patch ios runs on every host without them.
     if (host.os == 'macos') {
       late Map<String, dynamic> iosEngine;
@@ -749,6 +815,7 @@ Future<int> doctor(ArgResults args, {bool generateInterface = false}) async {
               commands,
               offline: downloads.offline,
             ),
+            origin: uri,
           );
           final data = await repository.verifyRelease(
             flavor,
@@ -831,6 +898,9 @@ Future<int> doctor(ArgResults args, {bool generateInterface = false}) async {
       success
           ? (generateInterface
                 ? 'Interface validated. Host build/device execution remain unverified.'
+                : checks.any((check) => check['status'] == 'warning')
+                ? 'Toolchain ready, with the warnings above. Project/device '
+                      'checks above may remain unverified.'
                 : 'Toolchain ready. Project/device checks above may remain unverified.')
           : 'Doctor failed.',
     );

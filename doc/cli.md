@@ -107,6 +107,7 @@ The `armeabi-v7a` engine is a separate release (`engine-armeabi-v7a`) that must 
 | `--out <dir>` | Output directory; it must not exist, so that a build never overwrites another | `.dart_tool/flutter_patcher/releases/<timestamp>/` |
 | `--export-method <method>` | iOS only, passed to `flutter build ipa`: `app-store`, `ad-hoc`, `development` or `enterprise` | `app-store` |
 | `--no-tree-shake-icons` | The host carries its icon fonts whole, so its code may build `IconData` at run time; see [Icon fonts](#icon-fonts) | Icon fonts keep only the constant icons in the code |
+| `--obfuscate` | SO hosts only (`--strategy so`): renames the identifiers in `libapp.so`, as `flutter build --obfuscate` does. Every patch of the host is obfuscated too. The symbols that read stack traces are written to `symbols/` in the build output and in every patch output: keep them. A bytecode host fails with `BUILD_CONFIG_INVALID` | Not obfuscated |
 | `--host-policy <file>` | A host policy you wrote; see [Custom Host Policy](advanced.md#custom-host-policy) | Derived from the project |
 | `flutter build` options | Only [those listed below](#defines-and-flutter-build-options), written as for `flutter build` | None |
 
@@ -203,7 +204,7 @@ These keep the host's values and cannot be changed by `patch`, so it has no opti
 | `--withdraw` | Writes a withdrawal file. It cannot be combined with `--target`, `--assets` or defines (`USAGE_ERROR`) | Off |
 | `--dart-define <KEY=VALUE>`, `-D` | A define this patch changes or adds; repeatable | The host's defines |
 | `--dart-define-from-file <file>` | The same, from a JSON or `.env` file | The host's defines |
-| `--assets <key>` | Overrides only these asset keys; repeatable | Every changed asset |
+| `--assets <key>` | Overrides only these asset keys; repeatable. It does not choose fonts: a font file that changed, and the icon glyphs the patch's code draws, are always carried, as the text and icons of the patch need them | Every changed asset |
 | `--target <file>` | Entry file; it must be the one `build` used | The host's entry file |
 | `--out <dir>` | Output directory; it must not exist | `.dart_tool/flutter_patcher/patches/<timestamp>/` |
 | `--baseline-store <uri>` | Reads the baseline here | `baseline_store` in `flutter_patcher.yaml` |
@@ -235,15 +236,15 @@ The output directory holds the patch file (named as in [Patch files](#patch-file
 
 > **Note**: for a signed host on a machine without its private key, `patch` still exits with `0`, with `"file":null`. Check `file` in scripts, or set `FLUTTER_PATCHER_KEYS` in CI.
 
-**Warnings**: the patch is made, with these runtime limits; see [What can be patched](architecture.md#what-can-be-patched): `PATCH_NATIVE_ASSET_READER` (native code still reads the original assets), `PATCH_BACKGROUND_ENTRY` (a background entry point runs the original code), `PATCH_RESOURCE_SIZE` (patch assets stay in memory). One more concerns the hosts of several ABIs: `PATCH_PACKAGE_INCOMPLETE` (the package also carries an ABI that has no baseline, so devices running that ABI get no patch from this run).
+**Warnings**: the patch is made, with these runtime limits; see [What can be patched](architecture.md#what-can-be-patched): `PATCH_NATIVE_ASSET_READER` (native code still reads the original assets), `PATCH_BACKGROUND_ENTRY` (a background entry point runs the original code), `PATCH_RESOURCE_SIZE` (patch assets stay in memory), `PATCH_ASSET_LINE_ENDINGS` (assets that differ from the release only in line endings ship as they are; see [Every file shows as changed](troubleshooting.md#every-file-shows-as-changed)), `PATCH_DART_LINE_ENDINGS` (so do a bytecode patch's Dart sources that differ only in line endings). One more concerns the hosts of several ABIs: `PATCH_PACKAGE_INCOMPLETE` (the package also carries an ABI that has no baseline, so devices running that ABI get no patch from this run).
 
 **Errors**: exit code `2`, with the JSON error on stderr; a rejected change adds `details`.
 
 | Code | When | Fix |
 |---|---|---|
-| `BASELINE_NOT_FOUND` | No baseline for this flavor and build number | Pass the live release's `--version-code` and `--flavor`, and point `baseline_store` at the store `build` used |
+| `BASELINE_NOT_FOUND` | No baseline for this flavor and build number, or, with `This project has not been built yet`, no `build` ever ran in this project | Pass the live release's `--version-code` and `--flavor`, and point `baseline_store` at the store `build` used |
 | `PATCH_CONFIG_INVALID` | An invalid `--target-platform` (not `android-arm64` or `android-arm`), or `--target-platform` on `patch ios`, whose host is `ios-arm64` | Correct or drop the option |
-| `PATCH_NO_CHANGES` | Nothing differs from the baseline | Save your edits; check the release you target |
+| `PATCH_NO_CHANGES` | Nothing differs from the baseline, or only assets or a bytecode host's Dart sources that differ in line endings (CRLF/LF), which `message` names | Save your edits; check the release you target. Files that differ only in line endings: see [Every file shows as changed](troubleshooting.md#every-file-shows-as-changed). An SO host that makes a patch of unchanged sources instead: see [Troubleshooting](troubleshooting.md#an-so-hosts-patch-lists-libappso-and-nothing-changed) |
 | `PATCH_NATIVE_CHANGE` and other rejected changes | The change cannot be carried by a patch; see [What can be patched](architecture.md#what-can-be-patched) | Revert that part, or ship a store release |
 | `PATCH_DEFINE_UNREAD` | No Dart source reads a define you passed | Check its name |
 | `PATCH_BUILD_INPUTS_MISMATCH` | `--target` is not the host's entry file, or `pubspec.yaml` has a `version` and had none when the host was built | Drop `--target`; remove `version`, or release a new host |
@@ -262,7 +263,7 @@ dart run flutter_patcher publish --patch <dir>       # Publishes a given patch o
 
 **Several ABIs**: `--patch <dir>` can also be the output of a patch for several ABIs, a directory whose subdirectories `<abi>/` each hold a `patch.json`. `publish` checks every ABI before it writes any, asks once, and publishes each ABI's file. stdout then holds `status`, `patch` and `publications`, an object from each ABI to the fields above; `status` is the shared value, or `mixed` when the ABIs differ, for example one `published` and one `already_published`.
 
-**Sequence**: `publish` seals the file again with the publish time, so sequences rise in publish order and devices install a republished old patch too. It does not replace a file in the store whose sequence is equal or higher.
+**Sequence**: `publish` seals the file again with the publish time, so sequences rise in publish order and devices install a republished old patch too. When the file in the store already has that number, or one up to 60 seconds ahead, the new file takes the number after it: files published one after another within a second each get their own. The ABIs of one output share one number, above each of their files in the store. It does not replace a file in the store numbered further ahead, or at or above a `--seq` you pass.
 
 **Options**
 
@@ -271,7 +272,7 @@ dart run flutter_patcher publish --patch <dir>       # Publishes a given patch o
 | `--yes`, `-y` | Publishes without asking | Asks in a terminal; previews without one |
 | `--patch <dir>` | The `patch` output to publish. If it was deleted, check out that code and run `patch` again | The newest output under `.dart_tool/flutter_patcher/patches/` |
 | `--withdraw` | Writes a withdrawal file for that output's host instead. An output of `patch --withdraw` is published as a withdrawal without this option | Off |
-| `--seq <n>` | The file's sequence, from 1 to 4294967295; it must exceed the sequence of the file in the store | The current Unix time in seconds |
+| `--seq <n>` | The file's sequence, from 1 to 4294967295; it must exceed the sequence of the file in the store | The current Unix time in seconds, or the number after the store's file when that is no more than 60 seconds ahead |
 | `--key-file <file>` | Signs with this key bundle before any other source; see [Where the private key comes from](#where-the-private-key-comes-from) | |
 | `--receipt <file>` | Also writes the result to this JSON file; the file must not exist. Written only for `published` | |
 
@@ -290,7 +291,7 @@ The confirmation prompt, `Publish <fileName> as <seq> to <store>? [y/N]`, prints
 | Code | When | Fix |
 |---|---|---|
 | `KEYS_NOT_FOUND` | The host is signed and no source holds its private key | See [Where the private key comes from](#where-the-private-key-comes-from) |
-| `PUBLISH_SEQUENCE_CONFLICT` | The store's file has a sequence at or above the new one, or `--seq` is out of range | Correct this computer's clock, or pass the `--seq` that `message` suggests |
+| `PUBLISH_SEQUENCE_CONFLICT` | The store's file is numbered more than 60 seconds ahead of this computer's clock, or at or above the `--seq` passed, or `--seq` is out of range | Correct this computer's clock, or pass the `--seq` that `message` suggests |
 | `PUBLISH_CONFLICT` | The store's file changed between reading and writing it | Run `publish` again |
 | `PUBLISH_CONFIG_INVALID` | No patch output, an existing `--receipt` file, or a `store` with credentials | Run `patch` first or pass `--patch`; choose a new receipt file |
 | `PUBLISH_STORE_UNAVAILABLE` | The AWS CLI is missing or failed | See [Publication store](#publication-store) |
@@ -385,7 +386,9 @@ In CI you do not need `import`: set `FLUTTER_PATCHER_KEYS`; see [Keys in CI](adv
 
 ## doctor
 
-Checks that the toolchain is ready. The first run downloads the engine and tools for your Flutter version and prepares them, which takes a few minutes; later runs are quick.
+Checks that the toolchain is ready. The first run downloads the engine and tools for your Flutter version (about 2 GB) and prepares them, printing nothing meanwhile; how long that takes depends on the network: a few minutes at 10 MB/s, half an hour or so at 1 MB/s. Later runs are quick.
+
+It also checks that the Android SDK `build android` would use (as a build finds it: `flutter config --android-sdk` first, then `ANDROID_HOME`, `ANDROID_SDK_ROOT` and the default location) has build-tools and accepted licences. This check only looks: it installs nothing and starts no adb. When it does not pass it is a `warning`, as a computer that builds only for iOS needs no Android SDK.
 
 ```bash
 dart run flutter_patcher doctor
@@ -404,7 +407,7 @@ By default it checks only the toolchain. Each of these options adds a check:
 
 Doctor also checks the `armeabi-v7a` engine, as the check `engine_armeabi_v7a`: `passed` when its release and `gen_snapshot` work, `not_run` when the Flutter version lists no such release, and `warning` when it fails (`android-arm` hosts cannot be built; doctor itself does not fail).
 
-**Output**: stdout holds one line per check, `[passed|warning|not_run|failed] <id>: <message>`, then `Toolchain ready. …` or `Doctor failed.`. With `--json`, stdout holds one JSON object:
+**Output**: stdout holds one line per check, `[passed|warning|not_run|failed] <id>: <message>`, then `Toolchain ready. …`, `Toolchain ready, with the warnings above. …` when a check gave a `warning`, or `Doctor failed.`. With `--json`, stdout holds one JSON object:
 
 | Field | Value |
 |---|---|
@@ -419,7 +422,7 @@ Doctor also checks the `armeabi-v7a` engine, as the check `engine_armeabi_v7a`: 
 
 ### Output and exit codes
 
-Every command follows the same convention: results go to stdout, warnings and progress to stderr. Branch on `code`, not on `message`: messages change between versions, codes do not. Every code is listed in [Troubleshooting](troubleshooting.md).
+Every command follows the same convention: results go to stdout, warnings and progress to stderr. Progress is for someone watching: when stderr is a terminal, `build`, `patch` and `doctor` print each step they reach as `flutter_patcher: <step>...`; when it is not (CI, a pipe), they print warnings only, and a build or a first `doctor` runs for minutes without output. Branch on `code`, not on `message`: messages change between versions, codes do not. Every code is listed in [Troubleshooting](troubleshooting.md).
 
 | Case | stdout | stderr | Exit code |
 |---|---|---|---|
@@ -437,8 +440,8 @@ Warnings print on stderr as `WARNING: <CODE>: <text>` and do not change the exit
 |---|---|---|---|
 | `--project <dir>` | All except `baseline` | The project directory | The current directory |
 | `--flutter-sdk <path>` | `build`, `patch`, `doctor` | The Flutter SDK to use | Flutter on `PATH` |
-| `--offline` | `build`, `patch`, `doctor` | Uses only verified local caches and no network; `patch --offline` also reads the baseline from the local cache only | Off |
-| `--cache-dir <dir>` | `build`, `patch`, `doctor` | The cache directory; it must be under `~/.flutter_patcher` or the project's `.dart_tool/flutter_patcher` | `~/.flutter_patcher` |
+| `--offline` | `build`, `patch`, `doctor` | Uses only verified local caches and no network. A `file://` baseline store, the default one in the project included, needs no network and is still used: `build --offline` archives into it, and fails with `BASELINE_STORE_UNREACHABLE` for a remote store; `patch --offline` reads it, and for a remote store uses the baseline the local cache last verified against that store; `doctor --offline` fails the `baseline_store` check of a remote store | Off |
+| `--cache-dir <dir>` | `build`, `patch`, `doctor` | The cache directory; it must be under `~/.flutter_patcher` (the directory it links to, if it is a link) or the project's `.dart_tool/flutter_patcher`. A relative path is taken from the current directory, as for every path option, not from `--project` | `~/.flutter_patcher` |
 | `-h`, `--help` | All | Prints the command's options | |
 | `--version` | Top level | Prints `flutter_patcher <version>` | |
 
@@ -501,6 +504,20 @@ Which files a device installs is in [What a device accepts](api-reference.md#wha
 | `.dart_tool/flutter_patcher/releases/` | `build` outputs | Nothing: the baseline is in the baseline store |
 | `~/.flutter_patcher/` except `keys/` | Downloaded engines and tools, prepared Flutter SDK copies, the baseline cache | They are downloaded again |
 
+When you commit `.flutter_patcher/baselines/` to Git, mind two things:
+
+- Line endings: `build` writes a `.gitattributes` of its own into that directory (`* -text`), once, so Git keeps its files byte for byte. It never touches the project's `.gitattributes`. A store created by an older version has none: add `.flutter_patcher/baselines/** -text` to the project's `.gitattributes`. A checkout with converted `apk-….json` files still patches; those files are build evidence only.
+- Long paths: object names in the store are 73 to 79 characters long (`apk-<64 hex>.json`, `compile-<64 hex>.tar.gz`). On Windows, Git refuses paths over 260 characters with `Filename too long`, so a checkout whose root is longer than about 150 characters fails there. Run `git config --global core.longpaths true` on that computer, or check out to a shorter path. The commands themselves need no long-path setting.
+
+`~/.flutter_patcher` grows past 4 GB, and more for each Flutter version you use. If your system disk has no room for it, keep it on another disk and put a symbolic link to it in your home:
+
+```bash
+mkdir -p /data/flutter_patcher        # or, if ~/.flutter_patcher exists: mv ~/.flutter_patcher /data/flutter_patcher
+ln -s /data/flutter_patcher ~/.flutter_patcher
+```
+
+On Windows, use a directory junction: `mklink /J %USERPROFILE%\.flutter_patcher D:\flutter_patcher`. Every command uses the directory the link points to, the key store that `init` and the other commands read and write included. Only `~/.flutter_patcher` itself may be a link: its target must be written as an absolute path through no other link, to a directory that exists; anything under `~/.flutter_patcher` still may not be or pass through a link, or the command fails with `CACHE_INVALID`. Your home may be reached through a link (such as `/home` linked to a data disk): the commands use the real directory it leads to, resolved once when they start, so `~/.flutter_patcher` and everything derived from it is a real path. Write the target of a `~/.flutter_patcher` link as that real path too, not through the link to your home. Like your home, the target should be writable by you alone: whoever can change the cache can replace the engine and tools builds use. A bind mount of a directory on another disk onto `~/.flutter_patcher` works too.
+
 ### Storage requirements
 
 #### Baseline store
@@ -511,7 +528,7 @@ Baselines are added and never replaced, so several build machines can share one 
 |---|---|
 | `s3://` | An installed and configured AWS CLI. The role needs read and write permissions and `s3:ListBucket`: without it a missing object answers `403` instead of `NoSuchKey`, and access fails with `BASELINE_STORE_UNREACHABLE`. For an S3-compatible service such as Cloudflare R2, set `FLUTTER_PATCHER_S3_ENDPOINT` |
 | HTTPS | The root answers `200` to `HEAD`; `GET` is supported; `PUT` with `If-None-Match: *` answers `201` when created and `412` when the object exists; a missing object answers `404`. The access token goes in `FLUTTER_PATCHER_BASELINE_TOKEN` |
-| `file://` | A local directory or a network mount |
+| `file://` | A local directory or a network mount. `build` creates the directory. A store named by `--baseline-store` or `baseline_store` whose directory does not exist fails `patch` with `BASELINE_STORE_UNREACHABLE`; while the project's default store does not exist, no host of the project is archived, and `patch` fails with `BASELINE_NOT_FOUND` |
 
 #### Publication store
 

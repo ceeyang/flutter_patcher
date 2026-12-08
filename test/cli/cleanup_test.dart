@@ -10,6 +10,8 @@ import 'package:flutter_patcher/src/cli/core.dart';
 import 'package:flutter_patcher/src/cli/patch/resources.dart';
 import 'package:flutter_patcher/src/cli/sdk/abis.dart';
 
+import 'host_tools.dart';
+
 class AaptFixture extends Commands {
   AaptFixture(super.cache);
   @override
@@ -31,7 +33,7 @@ void main() {
       final home = p.absolute('fixture-home'),
           project = p.absolute('fixture-project');
       String resolve(String? value) =>
-          managedCache(value, home: home, project: project);
+          managedCache(value, home: home, project: project, windows: false);
       final base = p.join(home, '.flutter_patcher');
       expect(resolve(null), base);
       expect(resolve(p.join(base, 'build')), p.join(base, 'build'));
@@ -47,6 +49,174 @@ void main() {
       }
     },
   );
+
+  test('the project of the command, not the current directory, names the '
+      'project cache tree', () {
+    final home = p.absolute('fixture-home');
+    final elsewhere = p.join(
+      Directory.systemTemp.path,
+      'fixture-elsewhere',
+      'app',
+    );
+    final cache = p.join(elsewhere, '.dart_tool', 'flutter_patcher', 'c');
+    expect(
+      managedCache(cache, home: home, project: elsewhere, windows: false),
+      cache,
+    );
+    // A project given relative to the current directory.
+    expect(
+      managedCache(
+        p.join('sub', 'app', '.dart_tool', 'flutter_patcher'),
+        home: home,
+        project: p.join('sub', 'app'),
+        windows: false,
+      ),
+      p.absolute('sub', 'app', '.dart_tool', 'flutter_patcher'),
+    );
+    expect(
+      () => managedCache(cache, home: home, windows: false),
+      throwsA(
+        isA<Failure>().having(
+          (f) => f.message,
+          'message',
+          contains('Cache must be under'),
+        ),
+      ),
+    );
+    // A relative --cache-dir is taken from the current directory, as every
+    // path option is; refused, it is named as taken, beside the project's
+    // own place.
+    final relative = p.join('.dart_tool', 'flutter_patcher', 'c');
+    expect(
+      () => managedCache(
+        relative,
+        home: home,
+        project: elsewhere,
+        windows: false,
+      ),
+      throwsA(
+        isA<Failure>()
+            .having((f) => f.code, 'code', 'CONFIG_INVALID')
+            .having(
+              (f) => f.message,
+              'message',
+              allOf(
+                contains(p.absolute(relative)),
+                contains(p.join(elsewhere, '.dart_tool', 'flutter_patcher')),
+                contains('current directory'),
+              ),
+            ),
+      ),
+    );
+  });
+
+  test('a ~/.flutter_patcher that links to a directory elsewhere is used as '
+      'that directory; a link under it or in its target is refused', () async {
+    final temp = await Directory.systemTemp.createTemp('cache-link-');
+    addTearDown(() => temp.delete(recursive: true));
+    final home = p.join(temp.path, 'home'), data = p.join(temp.path, 'data');
+    final target = p.join(data, 'fp');
+    await Directory(home).create();
+    await Directory(target).create(recursive: true);
+    final named = p.join(home, '.flutter_patcher');
+    await Link(named).create(target);
+    String resolve(String? value) =>
+        managedCache(value, home: home, windows: false);
+    expect(resolve(null), target);
+    expect(patcherHome(home: home), target);
+    // --cache-dir given under the link is the same place in its target.
+    expect(resolve(p.join(named, 'build')), p.join(target, 'build'));
+    expect(resolve(p.join(target, 'build')), p.join(target, 'build'));
+    // What the commands then check, as before, passes there...
+    await rejectLinks(p.join(resolve(null), 'doctor.lock'));
+    // ...and still refuses a link below the root.
+    await Link(p.join(target, 'builds')).create(data);
+    await expectLater(
+      rejectLinks(p.join(resolve(null), 'builds', 'run')),
+      throwsA(isA<Failure>().having((f) => f.code, 'code', 'CACHE_INVALID')),
+    );
+    Matcher refused(String text) => throwsA(
+      isA<Failure>()
+          .having((f) => f.code, 'code', 'CACHE_INVALID')
+          .having((f) => f.message, 'message', contains(text)),
+    );
+    // A target written through another link is refused...
+    final hop = p.join(temp.path, 'hop');
+    await Link(hop).create(data);
+    await Link(named).delete();
+    await Link(named).create(p.join(hop, 'fp'));
+    expect(() => resolve(null), refused('contains a symbolic link: $hop'));
+    // ...and so is a link to nothing.
+    final gone = await Directory(p.join(data, 'gone')).create();
+    await Link(named).delete();
+    await Link(named).create(gone.path);
+    await gone.delete();
+    expect(() => resolve(null), refused('which is not a directory'));
+  }, skip: skipUnlessDirectoryLinks);
+
+  test('a home reached through a symbolic link is used as the directory it '
+      'is; a link under its ~/.flutter_patcher is still refused', () async {
+    // As when /home is a link to a data disk.
+    final temp = await Directory.systemTemp.createTemp('home-link-');
+    addTearDown(() => temp.delete(recursive: true));
+    final real = p.join(temp.path, 'disk', 'home');
+    await Directory(real).create(recursive: true);
+    final linked = p.join(temp.path, 'home');
+    await Link(linked).create(real);
+    // The real path as the file system names it (8.3 names expanded).
+    final home = Directory(real).resolveSymbolicLinksSync();
+    final base = p.join(home, '.flutter_patcher');
+    String resolve(String? value) =>
+        managedCache(value, home: linked, windows: false);
+    expect(patcherHome(home: linked), base);
+    expect(resolve(null), base);
+    // --cache-dir written through the link or as the real path: one place.
+    expect(resolve(p.join(linked, '.flutter_patcher', 'b')), p.join(base, 'b'));
+    expect(resolve(p.join(base, 'b')), p.join(base, 'b'));
+    await rejectLinks(p.join(resolve(null), 'doctor.lock'));
+    // ~/.flutter_patcher may itself link elsewhere, as before.
+    final data = p.join(temp.path, 'data');
+    await Directory(data).create();
+    await Link(p.join(real, '.flutter_patcher')).create(data);
+    final target = Directory(data).resolveSymbolicLinksSync();
+    expect(patcherHome(home: linked), target);
+    expect(
+      resolve(p.join(linked, '.flutter_patcher', 'b')),
+      p.join(target, 'b'),
+    );
+    // A link below the root is refused, as before.
+    await Link(p.join(data, 'builds')).create(temp.path);
+    await expectLater(
+      rejectLinks(p.join(resolve(null), 'builds', 'run')),
+      throwsA(isA<Failure>().having((f) => f.code, 'code', 'CACHE_INVALID')),
+    );
+  }, skip: skipUnlessDirectoryLinks);
+
+  test('a cache that will hold builds has a path Windows builds fit under', () {
+    final home = p.absolute('h');
+    final base = p.join(home, '.flutter_patcher');
+    final long = p.join(base, 'x' * 80);
+    Matcher tooLong = throwsA(
+      isA<Failure>()
+          .having((f) => f.code, 'code', 'CONFIG_INVALID')
+          .having(
+            (f) => f.message,
+            'message',
+            allOf(contains('${long.length} characters'), contains('80')),
+          ),
+    );
+    expect(() => managedCache(long, home: home, windows: true), tooLong);
+    expect(managedCache(long, home: home, windows: false), long);
+    // baseline and publish keep no build tree under theirs.
+    expect(
+      managedCache(long, home: home, windows: true, buildTrees: false),
+      long,
+    );
+    expect(
+      () => managedCache(p.join(base, 'a,b'), home: home, windows: false),
+      throwsA(isA<Failure>()),
+    );
+  });
 
   for (final bundle in [false, true]) {
     final form = bundle ? 'app bundle' : 'APK';
@@ -103,13 +273,14 @@ void main() {
           await apk.writeAsBytes(ZipEncoder().encode(archive));
         }
 
-        Future<Map<String, dynamic>> verify() async => (await verifyBuildPackage(
-          apk.path,
-          {AndroidAbi.arm64: temp.path},
-          'fixture-aapt',
-          AaptFixture(temp.path),
-          {AndroidAbi.arm64: engine},
-        ))[AndroidAbi.arm64]!;
+        Future<Map<String, dynamic>> verify() async =>
+            (await verifyBuildPackage(
+              apk.path,
+              {AndroidAbi.arm64: temp.path},
+              'fixture-aapt',
+              AaptFixture(temp.path),
+              {AndroidAbi.arm64: engine},
+            ))[AndroidAbi.arm64]!;
         await write();
         final receipt = await verify();
         expect(receipt['application_id'], 'example.fixture');

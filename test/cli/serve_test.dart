@@ -16,6 +16,29 @@ import 'package:flutter_patcher/src/patch_file.dart';
 
 import 'host_tools.dart';
 
+/// The environment for a serve under test: serve maps its port onto every
+/// connected Android device with `adb reverse`, and a test must never reach
+/// the developer's phone. ANDROID_HOME and ANDROID_SDK_ROOT name an empty
+/// directory under [root], and PATH loses every directory that holds an adb.
+Map<String, String> _withoutAdb(String root) {
+  final sdk = Directory(p.join(root, 'no-android-sdk'))
+    ..createSync(recursive: true);
+  final adb = Platform.isWindows ? 'adb.exe' : 'adb';
+  final separator = Platform.isWindows ? ';' : ':';
+  final env = Map.of(Platform.environment);
+  final pathKey = env.keys.firstWhere(
+    (k) => k.toUpperCase() == 'PATH',
+    orElse: () => 'PATH',
+  );
+  env[pathKey] = (env[pathKey] ?? '')
+      .split(separator)
+      .where((d) => d.isNotEmpty && !File(p.join(d, adb)).existsSync())
+      .join(separator);
+  env['ANDROID_HOME'] = sdk.path;
+  env['ANDROID_SDK_ROOT'] = sdk.path;
+  return env;
+}
+
 /// `serve`, a debugging aid: devices get the newest file `patch` wrote for
 /// each host, as it is; serve never signs, numbers, stores or publishes.
 void main() {
@@ -113,7 +136,10 @@ void main() {
         });
       }
       final files = await latestFiles(project);
-      expect(files.keys, unorderedEquals(['7-arm64-v8a.fptc', '7-armeabi-v7a.fptc']));
+      expect(
+        files.keys,
+        unorderedEquals(['7-arm64-v8a.fptc', '7-armeabi-v7a.fptc']),
+      );
       expect(files['7-armeabi-v7a.fptc']!.output, p.join(dir, 'armeabi-v7a'));
     });
 
@@ -154,7 +180,7 @@ void main() {
         project,
         '--port',
         '$port',
-      ]);
+      ], environment: _withoutAdb(root.path));
       processes.add(process);
       process.stdout.drain<void>();
       process.stderr

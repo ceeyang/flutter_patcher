@@ -58,14 +58,14 @@ Future<int> patchCommand(ArgResults args) async {
       'PATCH_CONFIG_INVALID',
     );
 
-    final cache = managedCache(args['cache-dir'] as String?);
+    final project = p.absolute(
+      args['project'] as String? ?? Directory.current.path,
+    );
+    final cache = managedCache(args['cache-dir'] as String?, project: project);
     await rejectLinks(cache);
     await Directory(cache).create(recursive: true);
     final commands = Commands(cache);
     final offline = args['offline'] == true;
-    final project = p.absolute(
-      args['project'] as String? ?? Directory.current.path,
-    );
     final config = await ProjectConfig.load(project);
     final flavor = args['flavor'] as String? ?? 'default';
     // The host this patch is for: by default the build this project builds.
@@ -85,16 +85,12 @@ Future<int> patchCommand(ArgResults args) async {
       'Select the stock SDK',
     );
     trace('identify sdk');
-    final baselines = BaselineRepository(
-      p.join(cache, 'baselines'),
-      offline
-          ? null
-          : BaselineStore.open(
-              Uri.parse(
-                args['baseline-store'] as String? ?? config.baselineStore,
-              ),
-              commands,
-            ),
+    final baselines = patchBaselines(
+      cache,
+      args['baseline-store'] as String? ?? config.baselineStore,
+      commands,
+      offline: offline,
+      inProject: args['baseline-store'] == null && config.baselinesInProject,
     );
     final fingerprint = args['fingerprint'] as String?;
     Future<ResolvedRelease> resolve(String abi) async {
@@ -180,7 +176,7 @@ Future<int> patchCommand(ArgResults args) async {
     String outputOf(String abi) =>
         abis.length == 1 ? output : p.join(output, abi);
     if (abis.length > 1) {
-      await rejectLinks(output);
+      await rejectLinks(output, what: 'Output path');
       require(
         await FileSystemEntity.type(output, followLinks: false) ==
             FileSystemEntityType.notFound,
@@ -216,8 +212,12 @@ Future<int> patchCommand(ArgResults args) async {
     checkEnginesCompatible(engines);
     await store.obtain('tools', sdk);
     trace('artifacts');
-    final managed = await EnvironmentBuilder(cache, commands, offline: offline)
-        .prepare(sdk, store, android: engines.isEmpty ? null : engines);
+    progress('toolchain');
+    final managed = await EnvironmentBuilder(
+      cache,
+      commands,
+      offline: offline,
+    ).prepare(sdk, store, android: engines.isEmpty ? null : engines);
     trace('managed sdk');
     final patcher = pipeline = PatchPipeline(
       commands,
@@ -398,9 +398,7 @@ List<AndroidAbi> engineAbis(Map<String, ResolvedRelease> slots) {
 /// patches use: tools, and the engine of each ABI of their packages. A
 /// release a receipt records for an ABI its package lacks is left out. The
 /// hosts must agree on every release they share.
-Iterable<ArtifactRelease> releasesToSelect(
-  Map<String, ResolvedRelease> slots,
-) {
+Iterable<ArtifactRelease> releasesToSelect(Map<String, ResolvedRelease> slots) {
   final selected = <String, ArtifactRelease>{};
   for (final resolved in slots.values) {
     final kinds = {
@@ -436,7 +434,7 @@ Future<Map<String, Object?>> patchEach(
   bool withdraw = false,
 }) async {
   if (abis.length == 1) return one(abis.single, output);
-  await rejectLinks(output);
+  await rejectLinks(output, what: 'Output path');
   require(
     await FileSystemEntity.type(output, followLinks: false) ==
         FileSystemEntityType.notFound,
@@ -459,7 +457,7 @@ Future<Map<String, Object?>> patchEach(
         throw Failure(e.code, '$abi: ${e.message}');
       }
     }
-    await rejectLinks(output);
+    await rejectLinks(output, what: 'Output path');
     require(
       await FileSystemEntity.type(output, followLinks: false) ==
           FileSystemEntityType.notFound,
@@ -486,6 +484,33 @@ Future<Map<String, Object?>> patchEach(
         },
     },
   };
+}
+
+/// The baselines `patch` reads: the cache under [cache] in front of the
+/// project's store at [storeUri]. The cache is shared by every application
+/// and a release slot names none, so the store decides whose host a slot is.
+/// [offline] still reads a `file://` store, which needs no network; a remote
+/// one is left out, and the cache then serves only what was last verified
+/// against that store. [inProject] is the project's own store, named by no
+/// setting: until a build creates it, the project has archived no host.
+BaselineRepository patchBaselines(
+  String cache,
+  String storeUri,
+  Commands commands, {
+  required bool offline,
+  bool inProject = false,
+}) {
+  final uri = Uri.parse(storeUri);
+  final store = offline && uri.scheme != 'file'
+      ? null
+      : BaselineStore.open(uri, commands);
+  return BaselineRepository(
+    p.join(cache, 'baselines'),
+    inProject && store is FileBaselineStore
+        ? FileBaselineStore(store.root, inProject: true)
+        : store,
+    origin: storeUri,
+  );
 }
 
 /// Seals the draft in [dir], or the withdrawal [report] is, numbered now, as
@@ -537,7 +562,7 @@ Future<Map<String, Object?>> writeWithdrawal(
   Map<String, Object?> report,
   ProjectConfig config,
 ) async {
-  await rejectLinks(output);
+  await rejectLinks(output, what: 'Output path');
   require(
     await FileSystemEntity.type(output, followLinks: false) ==
         FileSystemEntityType.notFound,

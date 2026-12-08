@@ -125,11 +125,12 @@ class BuildWorkspace {
     }
     // The manifests pub reads: the package's, and each workspace member's.
     final manifests = {top: whole};
+    final readOnly = <String>[];
     // A package is copied whole: what its build scripts reach by a relative
     // path is in the copy. A nested package (an example app, a build tool)
     // leaves out its own outputs, named from its own root [base].
     Future<void> copy(String from, String to, String base) async {
-      await rejectLinks(from);
+      await rejectLinks(from, what: 'Project path');
       await Directory(to).create(recursive: true);
       await for (final entry in Directory(from).list(followLinks: false)) {
         final relative = p
@@ -154,7 +155,8 @@ class BuildWorkspace {
           }
           await copy(entry.path, target, nested ? entry.path : base);
         } else if (entry is File) {
-          bytes += await entry.length();
+          final stat = await entry.stat();
+          bytes += stat.size;
           require(
             bytes <= 2 * 1024 * 1024 * 1024,
             'BUILD_PROJECT_INVALID',
@@ -162,6 +164,8 @@ class BuildWorkspace {
           );
           originalHashes[entry.path] = await hashFile(entry.path);
           await entry.copy(target);
+          // The copy has the original's permissions.
+          if (stat.mode & _ownerWrite == 0) readOnly.add(target);
         } else {
           throw Failure(
             'BUILD_PROJECT_INVALID',
@@ -172,6 +176,7 @@ class BuildWorkspace {
     }
 
     await copy(top, whole, top);
+    await _makeWritable(readOnly);
     for (final manifest in manifests.entries) {
       for (final name in ['pubspec.yaml', 'pubspec_overrides.yaml']) {
         final pubspec = File(p.join(manifest.value, name));
@@ -230,6 +235,36 @@ class BuildWorkspace {
       }
     }
     return destination;
+  }
+
+  static const _ownerWrite = 0x80;
+
+  /// Lets the owner write the copied [files] whose originals are read-only
+  /// (`chmod 444`, a read-only attribute, a version control system that
+  /// marks unlocked files so). The copy is this run's own: flutter_patcher
+  /// rewrites its pubspec.yaml and pubspec.lock, and pub, Flutter and
+  /// Gradle write others (local.properties, the Gradle wrapper). Every
+  /// other permission stays, so a script stays executable.
+  static Future<void> _makeWritable(List<String> files) async {
+    for (var at = 0; at < files.length; at += 100) {
+      final batch = files.skip(at).take(100).toList();
+      // attrib takes one file.
+      final results = Platform.isWindows
+          ? [
+              for (final file in batch)
+                await Process.run('attrib', ['-R', file]),
+            ]
+          : [
+              await Process.run('chmod', ['u+w', ...batch]),
+            ];
+      final failed = results.where((r) => r.exitCode != 0).firstOrNull;
+      require(
+        failed == null,
+        'BUILD_PROJECT_INVALID',
+        'Cannot make the build copy of a read-only file writable: '
+            '${'${failed?.stderr}'.trim()} (${batch.first})',
+      );
+    }
   }
 
   Future<void> verifyOriginals() async {

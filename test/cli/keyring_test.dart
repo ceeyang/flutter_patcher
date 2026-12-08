@@ -1,3 +1,8 @@
+// Stores keys through mkdir and icacls, and signs through external
+// signers, in subprocesses: slow under load.
+@Timeout(Duration(minutes: 3))
+library;
+
 import 'dart:convert';
 import 'dart:io';
 

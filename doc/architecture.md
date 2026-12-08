@@ -147,6 +147,7 @@ failed start    past the threshold, returns to the app's built-in version
 |---|:---:|---|
 | Your Dart code | ✅ | |
 | Pure-Dart dependencies | ✅ | Carried by the whole tier in bytecode patches |
+| A pure-Dart dependency whose code makes `dynamic` calls the host does not allow, such as `intl` (bytecode) | ❌ | The package is carried as code the interpreter runs, which may call only what the host's interface names: `patch` fails with `PATCH_UNSAFE: … Dynamic call to selector … is not allowed in a dynamic module`. An SO patch carries it |
 | Code of Flutter and of plugins that the app never used (bytecode) | ✅ | A host built with 1.1.3 or newer keeps these packages whole; their private members can be called, not overridden. An older host has only what its own code used |
 | Added or changed assets (images, fonts, JSON…) | ✅ | The engine reads them from the patch; unchanged assets still come from the app |
 | Removed assets | ❌ | A patch can override assets but not remove them |
@@ -165,5 +166,7 @@ failed start    past the threshold, returns to the app's built-in version
 | `PATCH_NATIVE_ASSET_READER` | Native code that reads assets through the platform still sees the app's original copy of a changed asset |
 | `PATCH_BACKGROUND_ENTRY` | An entry point that runs in another Flutter engine, such as one started by a background task or a push callback, and that the patch does not carry, runs the app's original code |
 | `PATCH_RESOURCE_SIZE` | The patch's assets exceed 16 MB; they stay in memory for the life of the process |
+| `PATCH_ASSET_LINE_ENDINGS` | Assets that differ from the release only in line endings (CRLF/LF), as another `core.autocrlf` checks text out, ship as they are, and the app reads them so. When they are all the patch would change, `patch` fails with `PATCH_NO_CHANGES` instead |
+| `PATCH_DART_LINE_ENDINGS` | Dart sources of a bytecode patch that differ from the release only in line endings (CRLF/LF) ship as they are: Dart reads a line break in a multi-line string as LF either way, but one escaped with a backslash keeps its CR. When they (and assets that differ only in line endings) are all the patch would change, `patch` fails with `PATCH_NO_CHANGES` instead |
 
 Every error and warning code is in [Troubleshooting](troubleshooting.md).

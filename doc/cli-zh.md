@@ -107,6 +107,7 @@ dart run flutter_patcher build android --android-project-arg=store=play
 | `--out <dir>` | 输出目录；必须不存在，这样一次构建不会覆盖另一次 | `.dart_tool/flutter_patcher/releases/<timestamp>/` |
 | `--export-method <method>` | 仅 iOS，传给 `flutter build ipa`：`app-store`、`ad-hoc`、`development` 或 `enterprise` | `app-store` |
 | `--no-tree-shake-icons` | 宿主带整份图标字体，代码可以在运行时构造 `IconData`；见[图标字体](#图标字体) | 图标字体只保留代码中的常量图标 |
+| `--obfuscate` | 仅 SO 宿主（`--strategy so`）：混淆 `libapp.so` 中的标识符，效果与 `flutter build --obfuscate` 相同。该宿主的每个补丁也会混淆。还原堆栈所需的符号文件写在构建输出和每个补丁输出的 `symbols/` 目录中，请保存好。字节码宿主使用时报 `BUILD_CONFIG_INVALID` | 不混淆 |
 | `--host-policy <file>` | 自己写的宿主策略；见[自定义宿主策略](advanced-zh.md#自定义宿主策略) | 根据项目生成 |
 | `flutter build` 选项 | 只接受[下面列出的选项](#编译期变量和-flutter-build-选项)，写法与 `flutter build` 相同 | 无 |
 
@@ -204,7 +205,7 @@ dart run flutter_patcher patch android --dart-define=API_URL=https://api2.exampl
 | `--withdraw` | 写出撤回文件。不能与 `--target`、`--assets` 或编译期变量同时使用（`USAGE_ERROR`） | 关闭 |
 | `--dart-define <KEY=VALUE>`、`-D` | 本补丁修改或新增的编译期变量；可重复 | 宿主构建时的变量 |
 | `--dart-define-from-file <file>` | 同上，从 JSON 或 `.env` 文件读取 | 宿主构建时的变量 |
-| `--assets <key>` | 只覆盖这些资源 key；可重复 | 所有改动过的资源 |
+| `--assets <key>` | 只覆盖这些资源 key；可重复。它不筛选字体：改动过的字体文件，以及补丁代码用到的图标字形，总是会被携带，因为补丁的文字和图标需要它们 | 所有改动过的资源 |
 | `--target <file>` | 入口文件；必须与 `build` 使用的相同 | 宿主的入口文件 |
 | `--out <dir>` | 输出目录；必须不存在 | `.dart_tool/flutter_patcher/patches/<timestamp>/` |
 | `--baseline-store <uri>` | 从这里读取基线 | `flutter_patcher.yaml` 中的 `baseline_store` |
@@ -236,15 +237,15 @@ dart run flutter_patcher patch android --dart-define=API_URL=https://api2.exampl
 
 > **注意**：签名宿主在本机没有私钥时，`patch` 仍以 `0` 退出，只是 `"file":null`。脚本中要检查 `file`，或在 CI 中设置 `FLUTTER_PATCHER_KEYS`。
 
-**警告**：补丁照常生成，但运行时有以下限制，见[能更新什么](architecture-zh.md#能更新什么)：`PATCH_NATIVE_ASSET_READER`（原生代码读到的仍是原资源）、`PATCH_BACKGROUND_ENTRY`（后台入口运行原代码）、`PATCH_RESOURCE_SIZE`（补丁资源常驻内存）。另有一个与多架构宿主有关：`PATCH_PACKAGE_INCOMPLETE`（包中还有一个架构没有基线，这次运行不会给运行该架构的设备生成补丁）。
+**警告**：补丁照常生成，但运行时有以下限制，见[能更新什么](architecture-zh.md#能更新什么)：`PATCH_NATIVE_ASSET_READER`（原生代码读到的仍是原资源）、`PATCH_BACKGROUND_ENTRY`（后台入口运行原代码）、`PATCH_RESOURCE_SIZE`（补丁资源常驻内存）、`PATCH_ASSET_LINE_ENDINGS`（与发布版只差换行的资源按现在的字节下发；见[所有文件都显示有改动](troubleshooting-zh.md#所有文件都显示有改动)）、`PATCH_DART_LINE_ENDINGS`（字节码补丁里只差换行的 Dart 源码同样按现在的内容下发）。另有一个与多架构宿主有关：`PATCH_PACKAGE_INCOMPLETE`（包中还有一个架构没有基线，这次运行不会给运行该架构的设备生成补丁）。
 
 **错误**：以 `2` 退出，stderr 输出 JSON 错误；改动被拒绝时附带 `details`。
 
 | 代码 | 出现条件 | 消除方法 |
 |---|---|---|
-| `BASELINE_NOT_FOUND` | 这个 flavor 和构建号没有基线 | 传入线上版本的 `--version-code` 和 `--flavor`，并让 `baseline_store` 指向 `build` 使用的存储 |
+| `BASELINE_NOT_FOUND` | 这个 flavor 和构建号没有基线；消息以 `This project has not been built yet` 开头时，是这个项目从未运行过 `build` | 传入线上版本的 `--version-code` 和 `--flavor`，并让 `baseline_store` 指向 `build` 使用的存储 |
 | `PATCH_CONFIG_INVALID` | `--target-platform` 无效（不是 `android-arm64` 或 `android-arm`），或在 `patch ios` 上使用它（iOS 宿主是 `ios-arm64`） | 改正或去掉该选项 |
-| `PATCH_NO_CHANGES` | 与基线相比没有任何改动 | 保存你的修改；确认目标版本 |
+| `PATCH_NO_CHANGES` | 与基线相比没有任何改动，或只有换行（CRLF/LF）不同的资源或字节码宿主的 Dart 源码，`message` 会列出它们 | 保存你的修改；确认目标版本。只差换行的文件：见[所有文件都显示有改动](troubleshooting-zh.md#所有文件都显示有改动)。SO 宿主在源码没变时反而生成了补丁：见[错误码与排障](troubleshooting-zh.md#so-宿主的补丁列出-libappso但什么都没改) |
 | `PATCH_NATIVE_CHANGE` 等拒绝改动的错误码 | 补丁无法携带这处改动；见[能更新什么](architecture-zh.md#能更新什么) | 还原这部分改动，或发布商店版本 |
 | `PATCH_DEFINE_UNREAD` | 没有 Dart 源码读取传入的编译期变量 | 检查变量名 |
 | `PATCH_BUILD_INPUTS_MISMATCH` | `--target` 不是宿主的入口文件，或宿主构建时 `pubspec.yaml` 中没有 `version` 而现在有 | 去掉 `--target`；去掉 `version`，或发布新的宿主 |
@@ -263,7 +264,7 @@ dart run flutter_patcher publish --patch <dir>       # 发布指定的 patch 输
 
 **多个架构**：`--patch <dir>` 也可以是多架构 `patch` 的输出，即子目录 `<abi>/` 中各有一份 `patch.json` 的目录。`publish` 先检查所有架构，全部通过才写入，只询问一次，然后发布每个架构的文件。此时 stdout 含 `status`、`patch` 和 `publications`，后者以架构为键，值是上表的字段；`status` 是各架构共有的值，各架构不同时为 `mixed`，例如一个 `published`、一个 `already_published`。
 
-**序号**：`publish` 用发布时间重新封装文件，序号按发布顺序递增，所以重新发布的旧补丁也会被设备安装。存储中文件的序号大于或等于新序号时，`publish` 不替换它。
+**序号**：`publish` 用发布时间重新封装文件，序号按发布顺序递增，所以重新发布的旧补丁也会被设备安装。存储中的文件已经是这个序号，或者超前不到 60 秒时，新文件取它的下一个序号：一秒内连续发布的几个文件各有各的序号。同一次输出的各个架构共用一个序号，它比这些架构在存储中的文件都大。存储中文件的序号超前更多，或者大于等于你传入的 `--seq` 时，`publish` 不替换它。
 
 **选项**
 
@@ -272,7 +273,7 @@ dart run flutter_patcher publish --patch <dir>       # 发布指定的 patch 输
 | `--yes`、`-y` | 不询问，直接发布 | 有终端时询问；没有终端时只预览 |
 | `--patch <dir>` | 要发布的 `patch` 输出。该输出已被删除时，检出当时的代码重新运行 `patch` | `.dart_tool/flutter_patcher/patches/` 下最新的输出 |
 | `--withdraw` | 改为写入该输出所属宿主的撤回文件。`patch --withdraw` 的输出不加此选项也按撤回文件发布 | 关闭 |
-| `--seq <n>` | 文件的序号，1 到 4294967295；必须大于存储中文件的序号 | 当前的 Unix 秒 |
+| `--seq <n>` | 文件的序号，1 到 4294967295；必须大于存储中文件的序号 | 当前的 Unix 秒；存储中文件的序号不小于它、且超前不到 60 秒时，取那个序号加一 |
 | `--key-file <file>` | 用这个密钥包签名，优先于其他来源；见[私钥从哪里来](#私钥从哪里来) | |
 | `--receipt <file>` | 同时把结果写入这个 JSON 文件；文件必须不存在。只在 `published` 时写入 | |
 
@@ -291,7 +292,7 @@ dart run flutter_patcher publish --patch <dir>       # 发布指定的 patch 输
 | 代码 | 出现条件 | 消除方法 |
 |---|---|---|
 | `KEYS_NOT_FOUND` | 宿主已签名，而所有来源都没有它的私钥 | 见[私钥从哪里来](#私钥从哪里来) |
-| `PUBLISH_SEQUENCE_CONFLICT` | 存储中文件的序号大于或等于新序号，或 `--seq` 超出范围 | 校准本机时钟，或传入 `message` 建议的 `--seq` |
+| `PUBLISH_SEQUENCE_CONFLICT` | 存储中文件的序号比本机时钟超前 60 秒以上，或者大于等于传入的 `--seq`，或 `--seq` 超出范围 | 校准本机时钟，或传入 `message` 建议的 `--seq` |
 | `PUBLISH_CONFLICT` | 存储中的文件在读取和写入之间发生了变化 | 重新运行 `publish` |
 | `PUBLISH_CONFIG_INVALID` | 没有补丁输出、`--receipt` 文件已存在，或 `store` 带有凭据 | 先运行 `patch` 或传 `--patch`；换一个新的 receipt 文件 |
 | `PUBLISH_STORE_UNAVAILABLE` | 没有 AWS CLI，或它运行失败 | 见[发布存储](#发布存储) |
@@ -386,7 +387,9 @@ dart run flutter_patcher keys status                # 显示私钥会从哪里�
 
 ## doctor
 
-检查工具链是否就绪。首次运行时下载并准备与你的 Flutter 版本对应的引擎和工具，需要几分钟；之后运行很快。
+检查工具链是否就绪。首次运行时下载并准备与你的 Flutter 版本对应的引擎和工具（约 2 GB），期间没有任何输出，所需时间取决于网速：10 MB/s 时几分钟，1 MB/s 时半小时左右；之后运行很快。
+
+它还检查 `build android` 要用的 Android SDK（与构建一样，先看 `flutter config --android-sdk`，再看 `ANDROID_HOME`、`ANDROID_SDK_ROOT` 和默认位置）是否有 build-tools、许可是否已接受。这一项只检查，不安装任何东西，也不启动 adb；没通过时记为 `warning`，因为只构建 iOS 的电脑不需要 Android SDK。
 
 ```bash
 dart run flutter_patcher doctor
@@ -405,7 +408,7 @@ dart run flutter_patcher doctor --project . --baseline-store s3://my-bucket/base
 
 doctor 还会检查 `armeabi-v7a` 引擎，检查项为 `engine_armeabi_v7a`：该发布及其 `gen_snapshot` 可用时为 `passed`，所选 Flutter 版本没有该发布时为 `not_run`，检查失败时为 `warning`（只是 `android-arm` 宿主无法构建，doctor 本身不会失败）。
 
-**输出**：stdout 每项检查输出一行 `[passed|warning|not_run|failed] <id>: <message>`，最后是 `Toolchain ready. …` 或 `Doctor failed.`。加 `--json` 时输出一个 JSON 对象：
+**输出**：stdout 每项检查输出一行 `[passed|warning|not_run|failed] <id>: <message>`，最后是 `Toolchain ready. …`、有 `warning` 时的 `Toolchain ready, with the warnings above. …`，或 `Doctor failed.`。加 `--json` 时输出一个 JSON 对象：
 
 | 字段 | 值 |
 |---|---|
@@ -420,7 +423,7 @@ doctor 还会检查 `armeabi-v7a` 引擎，检查项为 `engine_armeabi_v7a`：�
 
 ### 输出和退出码
 
-所有命令遵循同一套约定：结果写到 stdout，警告和进度写到 stderr。脚本中按 `code` 判断结果，不要匹配 `message`：报错文字会随版本变化，错误码不会。全部错误码见[错误码与排障](troubleshooting-zh.md)。
+所有命令遵循同一套约定：结果写到 stdout，警告和进度写到 stderr。进度是给人看的：stderr 是终端时，`build`、`patch` 和 `doctor` 每进入一个步骤就输出一行 `flutter_patcher: <step>...`；不是终端时（CI、管道）只输出警告，构建和首次 `doctor` 会有几分钟没有任何输出。脚本中按 `code` 判断结果，不要匹配 `message`：报错文字会随版本变化，错误码不会。全部错误码见[错误码与排障](troubleshooting-zh.md)。
 
 | 情况 | stdout | stderr | 退出码 |
 |---|---|---|---|
@@ -438,8 +441,8 @@ doctor 还会检查 `armeabi-v7a` 引擎，检查项为 `engine_armeabi_v7a`：�
 |---|---|---|---|
 | `--project <dir>` | `baseline` 以外的所有命令 | 项目目录 | 当前目录 |
 | `--flutter-sdk <path>` | `build`、`patch`、`doctor` | 使用的 Flutter SDK | `PATH` 中的 Flutter |
-| `--offline` | `build`、`patch`、`doctor` | 只使用本机已校验的缓存，不访问网络；`patch --offline` 也只从本机缓存读取基线 | 关闭 |
-| `--cache-dir <dir>` | `build`、`patch`、`doctor` | 缓存目录，必须位于 `~/.flutter_patcher` 或项目的 `.dart_tool/flutter_patcher` 之下 | `~/.flutter_patcher` |
+| `--offline` | `build`、`patch`、`doctor` | 只使用本机已校验的缓存，不访问网络。`file://` 基线存储（包括默认的项目内存储）不需要网络，照常使用：`build --offline` 归档到其中，基线存储是远程存储时以 `BASELINE_STORE_UNREACHABLE` 失败；`patch --offline` 读取它，远程存储则使用本机缓存中上次对照该存储校验过的基线；`doctor --offline` 对远程存储的 `baseline_store` 检查不通过 | 关闭 |
+| `--cache-dir <dir>` | `build`、`patch`、`doctor` | 缓存目录，必须位于 `~/.flutter_patcher`（是链接时，即它指向的目录）或项目的 `.dart_tool/flutter_patcher` 之下。相对路径与其他路径参数一样，相对于当前目录，而不是 `--project` | `~/.flutter_patcher` |
 | `-h`、`--help` | 所有命令 | 输出该命令的选项 | |
 | `--version` | 顶层 | 输出 `flutter_patcher <version>` | |
 
@@ -502,6 +505,20 @@ doctor 还会检查 `armeabi-v7a` 引擎，检查项为 `engine_armeabi_v7a`：�
 | `.dart_tool/flutter_patcher/releases/` | `build` 的输出 | 没有影响：基线在基线存储中 |
 | `~/.flutter_patcher/`（`keys/` 除外） | 下载的引擎和工具、准备好的 Flutter SDK 副本、基线缓存 | 会重新下载 |
 
+把 `.flutter_patcher/baselines/` 提交进 Git 时，注意两点：
+
+- 换行：`build` 会在这个目录里写一份它自己的 `.gitattributes`（`* -text`，只写一次），让 Git 逐字节保存其中的文件；它不会改动项目根目录的 `.gitattributes`。旧版本创建的存储没有这个文件：在项目的 `.gitattributes` 中加入 `.flutter_patcher/baselines/** -text`。即使 `apk-….json` 被转换了换行，也照样能打补丁，这些文件只是构建证据。
+- 长路径：存储中的对象名长 73 到 79 个字符（`apk-<64 位十六进制>.json`、`compile-<64 位十六进制>.tar.gz`）。Windows 上 Git 拒绝超过 260 个字符的路径，报 `Filename too long`，所以检出目录的路径超过约 150 个字符时会失败。在那台电脑上运行 `git config --global core.longpaths true`，或者检出到更短的路径。命令本身不需要开启长路径。
+
+`~/.flutter_patcher` 会增长到 4 GB 以上，每多用一个 Flutter 版本还会更多。系统盘放不下时，把它放到别的盘上，再在主目录里放一个指向它的符号链接：
+
+```bash
+mkdir -p /data/flutter_patcher        # 已有 ~/.flutter_patcher 时改为：mv ~/.flutter_patcher /data/flutter_patcher
+ln -s /data/flutter_patcher ~/.flutter_patcher
+```
+
+Windows 上用目录联接：`mklink /J %USERPROFILE%\.flutter_patcher D:\flutter_patcher`。所有命令都使用链接指向的目录，包括 `init` 和其他命令读写的密钥库。只有 `~/.flutter_patcher` 本身可以是链接：它的目标要写成不经过其他链接的绝对路径，并且是已存在的目录；`~/.flutter_patcher` 之下的任何文件和目录仍不能是或经过链接，否则以 `CACHE_INVALID` 失败。主目录本身可以经过链接到达（例如 `/home` 整体链接到数据盘）：命令启动时把它解析一次，使用它指向的真实目录，所以 `~/.flutter_patcher` 和由它得出的路径都是真实路径。`~/.flutter_patcher` 链接的目标也要写成这样的真实路径，不要经过指向主目录的链接。目标目录应和主目录一样只有你能写入：能改写缓存的人，就能替换构建所用的引擎和工具。也可以用 bind mount 把别的盘上的目录挂到 `~/.flutter_patcher`。
+
 ### 存储要求
 
 #### 基线存储
@@ -512,7 +529,7 @@ doctor 还会检查 `armeabi-v7a` 引擎，检查项为 `engine_armeabi_v7a`：�
 |---|---|
 | `s3://` | 已安装并配置好的 AWS CLI。角色需要读写权限和 `s3:ListBucket`：缺少它时，不存在的对象返回 `403` 而不是 `NoSuchKey`，访问以 `BASELINE_STORE_UNREACHABLE` 失败。Cloudflare R2 等兼容 S3 的服务需要设置 `FLUTTER_PATCHER_S3_ENDPOINT` |
 | HTTPS | 根路径对 `HEAD` 返回 `200`；支持 `GET`；带 `If-None-Match: *` 的 `PUT` 在创建时返回 `201`，对象已存在时返回 `412`；不存在的对象返回 `404`。访问令牌放在 `FLUTTER_PATCHER_BASELINE_TOKEN` 中 |
-| `file://` | 本地目录或网络挂载 |
+| `file://` | 本地目录或网络挂载。`build` 会创建该目录。由 `--baseline-store` 或 `baseline_store` 指定、目录却不存在的存储，`patch` 以 `BASELINE_STORE_UNREACHABLE` 失败；项目默认的存储不存在时，说明这个项目还没有归档过宿主，`patch` 以 `BASELINE_NOT_FOUND` 失败 |
 
 #### 发布存储
 
