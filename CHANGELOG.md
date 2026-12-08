@@ -17,7 +17,7 @@ This release builds, patches and publishes hosts for 32-bit ARM Android (`armeab
 - `publish --patch <dir>` publishes every ABI subdirectory. It checks all of them before it writes any and asks once; its `status` can be `mixed`.
 - `doctor` has a new check, `engine_armeabi_v7a`: `not_run` when the Flutter version lists no such release, and a `warning` when it fails.
 - The host keeps native code only for the ABIs you ask for; a package with another ABI still fails with `BUILD_APK_INVALID`.
-- SO is verified on `armeabi-v7a`; bytecode is not. Bytecode patches for `armeabi-v7a` hosts crashed after loading in emulator tests, so `build android` and `patch android` print `WARNING: ARMEABI_V7A_BYTECODE` for a bytecode host of `armeabi-v7a`; build such hosts with `--strategy so`.
+- Both strategies are verified on 32-bit ARM devices. The `armeabi-v7a` engine includes a fix to the Dart VM's ARM32 interpreter-call stub.
 - A bytecode patch needs the engine release and `gen_snapshot` of the ABIs it patches only. An SO patch rebuilds the whole package, so it needs those of every ABI of the package.
 - `patch android` without `--target-platform` prints `WARNING: PATCH_PACKAGE_INCOMPLETE` when a host's package carries an ABI that has no baseline, and patches the hosts it found.
 - `doctor --apk` checks the engine of every ABI the APK or app bundle carries.

@@ -399,7 +399,6 @@ WARNING: BASELINE_STORE_LOCAL: this host's baseline is kept only in …; every p
 | 警告 | 出现条件 | 忽略会怎样 |
 |---|---|---|
 | `UNSIGNED`、`BASELINE_STORE_LOCAL` | `build` 时缺少对应的配置 | 见[常见问题](#常见问题)中的条目 |
-| `ARMEABI_V7A_BYTECODE` | `build android` 为 `armeabi-v7a` 构建字节码宿主（`--strategy bytecode`，即默认值），或 `patch android` 为这样的宿主打补丁 | SO 在 `armeabi-v7a` 上验证过，字节码没有。`armeabi-v7a` 宿主的字节码补丁在模拟器测试中加载后崩溃，所以这类宿主请用 `--strategy so` 构建 |
 
 ## 仅 flutter_patcher 1.0
 

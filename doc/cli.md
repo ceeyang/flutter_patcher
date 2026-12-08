@@ -81,7 +81,7 @@ dart run flutter_patcher build android --android-project-arg=store=play
 
 **32-bit ARM**: `--target-platform android-arm` builds an `armeabi-v7a` host, and `--target-platform android-arm64,android-arm` one package with both. Each ABI is a host of its own, with its own host policy (`abi`), fingerprint, baseline and patch file; see [Patch files](#patch-files). A device runs the host of the ABI its app process runs as: a 64-bit process uses the `arm64-v8a` host and a 32-bit one the `armeabi-v7a` host. So an APK with `armeabi-v7a` only, installed on a 64-bit phone, runs as 32-bit and uses the `armeabi-v7a` host.
 
-SO is verified on `armeabi-v7a`; bytecode is not. Bytecode patches for `armeabi-v7a` hosts crashed after loading in emulator tests, so build `armeabi-v7a` hosts with `--strategy so`. A bytecode build or patch for `armeabi-v7a` prints the warning `ARMEABI_V7A_BYTECODE`.
+Both strategies are verified on 32-bit ARM devices.
 
 The `armeabi-v7a` engine is a separate release (`engine-armeabi-v7a`) that must be published for your Flutter version. Without it, `build` fails with `ENGINE_ARTIFACT_MISSING` before any Gradle work. When one build needs several engine releases, they must come from the same engine build, or it fails with `ENGINE_MANIFEST_INVALID`. This computer also needs each release's `gen_snapshot` for its operating system, and a release can lack one (`Engine release has no gen_snapshot for host ...`).
 
@@ -129,7 +129,6 @@ With several ABIs, stdout holds `abis` (the ABIs built, in the order `arm64-v8a`
 |---|---|---|
 | `UNSIGNED` | `flutter_patcher.yaml` has no patch key, or `trust.enabled` is `false` | Set `trust.enabled: true` (run `init` first if there is no key), then build again |
 | `BASELINE_STORE_LOCAL` | The baseline is kept only in the project's `.flutter_patcher/baselines/` | Set `baseline_store`, or pass `--baseline-store` |
-| `ARMEABI_V7A_BYTECODE` | A bytecode host (`--strategy bytecode`, the default) for `armeabi-v7a`: its patches are not verified on 32-bit ARM devices | Build with `--strategy so` |
 
 **Errors**: exit code `2`, with the JSON error on stderr.
 
@@ -236,7 +235,7 @@ The output directory holds the patch file (named as in [Patch files](#patch-file
 
 > **Note**: for a signed host on a machine without its private key, `patch` still exits with `0`, with `"file":null`. Check `file` in scripts, or set `FLUTTER_PATCHER_KEYS` in CI.
 
-**Warnings**: the patch is made, with these runtime limits; see [What can be patched](architecture.md#what-can-be-patched): `PATCH_NATIVE_ASSET_READER` (native code still reads the original assets), `PATCH_BACKGROUND_ENTRY` (a background entry point runs the original code), `PATCH_RESOURCE_SIZE` (patch assets stay in memory). Two more concern the hosts of several ABIs: `ARMEABI_V7A_BYTECODE` (a bytecode patch for an `armeabi-v7a` host, not verified on 32-bit ARM devices) and `PATCH_PACKAGE_INCOMPLETE` (the package also carries an ABI that has no baseline, so devices running that ABI get no patch from this run).
+**Warnings**: the patch is made, with these runtime limits; see [What can be patched](architecture.md#what-can-be-patched): `PATCH_NATIVE_ASSET_READER` (native code still reads the original assets), `PATCH_BACKGROUND_ENTRY` (a background entry point runs the original code), `PATCH_RESOURCE_SIZE` (patch assets stay in memory). One more concerns the hosts of several ABIs: `PATCH_PACKAGE_INCOMPLETE` (the package also carries an ABI that has no baseline, so devices running that ABI get no patch from this run).
 
 **Errors**: exit code `2`, with the JSON error on stderr; a rejected change adds `details`.
 

@@ -132,7 +132,6 @@ Future<int> patchCommand(ArgResults args) async {
       slotWarnings(
         slots,
         whole: requested == null && fingerprint == null,
-        withdraw: withdraw,
       ).forEach(stderr.writeln);
     }
     final abis = slots.keys.toList();
@@ -357,12 +356,10 @@ Future<void> checkSlotHosts(
 
 /// What an Android patch of [slots] warns of, as `WARNING: <code>: ...`
 /// lines: a slot's package carrying an ABI that has no slot when the patch
-/// is for every slot found ([whole]), and a bytecode patch of an
-/// armeabi-v7a host (not for a withdrawal, which loads no code).
+/// is for every slot found ([whole]).
 List<String> slotWarnings(
   Map<String, ResolvedRelease> slots, {
   required bool whole,
-  bool withdraw = false,
 }) {
   final missing = {
     if (whole)
@@ -370,17 +367,12 @@ List<String> slotWarnings(
         for (final abi in HostPackage.of(resolved).abis)
           if (!slots.containsKey(abi.name)) abi.name,
   };
-  final bytecode = armeabiV7aBytecodeWarning('bytecode', [
-    for (final MapEntry(key: abi, value: resolved) in slots.entries)
-      if (resolved.strategy == 'bytecode') abi,
-  ]);
   return [
     if (missing.isNotEmpty)
       'WARNING: PATCH_PACKAGE_INCOMPLETE: the package of the '
           '${slots.keys.join(', ')} host${slots.length == 1 ? '' : 's'} also '
           'carries ${missing.join(', ')}, which has no archived release slot '
           'here; patching ${slots.keys.join(', ')} only.',
-    if (!withdraw && bytecode != null) bytecode,
   ];
 }
 

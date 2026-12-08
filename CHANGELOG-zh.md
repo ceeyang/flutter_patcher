@@ -19,7 +19,7 @@
 - `publish --patch <dir>` 发布每个架构的子目录：先检查全部，通过后才写入，只询问一次；`status` 可能是 `mixed`。
 - `doctor` 新增检查项 `engine_armeabi_v7a`：所选 Flutter 版本没有该发布时为 `not_run`，检查失败时为 `warning`。
 - 宿主只保留你要求的架构的原生代码；包里含其他架构时仍以 `BUILD_APK_INVALID` 失败。
-- SO 在 `armeabi-v7a` 上验证过，字节码没有。`armeabi-v7a` 宿主的字节码补丁在模拟器测试中加载后崩溃，所以 `build android` 和 `patch android` 遇到 `armeabi-v7a` 的字节码宿主时会给出 `WARNING: ARMEABI_V7A_BYTECODE`；这类宿主请用 `--strategy so` 构建。
+- 两种策略都在 32 位 ARM 设备上验证过。`armeabi-v7a` 引擎包含对 Dart VM ARM32 解释器调用桩的修复。
 - 字节码补丁只需要它所补架构的引擎发布和 `gen_snapshot`。SO 补丁要重新构建整个包，所以需要包中每个架构的。
 - 不带 `--target-platform` 的 `patch android` 发现宿主所在的包中有架构没有基线时，给出 `WARNING: PATCH_PACKAGE_INCOMPLETE`，并为找到的宿主生成补丁。
 - `doctor --apk` 检查 APK 或 App Bundle 中每个架构的引擎。

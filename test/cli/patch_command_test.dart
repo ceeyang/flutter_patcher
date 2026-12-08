@@ -454,14 +454,6 @@ void main() {
               'host also carries armeabi-v7a, which has no archived release '
               'slot here; patching arm64-v8a only.',
         ]);
-        expect(
-          slotWarnings(
-            {'arm64-v8a': arm64},
-            whole: true,
-            withdraw: true,
-          ).single,
-          startsWith('WARNING: PATCH_PACKAGE_INCOMPLETE: '),
-        );
         // Narrowed, or by fingerprint, other hosts are left out on purpose.
         expect(slotWarnings({'arm64-v8a': arm64}, whole: false), isEmpty);
         // Every host present, or a host alone.
@@ -479,58 +471,18 @@ void main() {
           isEmpty,
         );
       });
-      test('of a bytecode patch of an armeabi-v7a host', () {
-        final v7a = armeabiV7aBytecodeWarning('bytecode', ['armeabi-v7a'])!;
-        expect(
-          v7a,
-          'WARNING: ARMEABI_V7A_BYTECODE: bytecode patches for armeabi-v7a '
-          'hosts are not verified on 32-bit ARM devices and crashed after '
-          'loading in emulator tests; SO hosts (--strategy so) are verified '
-          'there.',
-        );
+      test('nothing of a bytecode patch of an armeabi-v7a host', () {
         expect(
           slotWarnings({'armeabi-v7a': slot('armeabi-v7a')}, whole: true),
-          [v7a],
+          isEmpty,
         );
         expect(
           slotWarnings({
             'arm64-v8a': slot('arm64-v8a', receipt: fat),
             'armeabi-v7a': slot('armeabi-v7a', receipt: fat),
           }, whole: true),
-          [v7a],
-        );
-        // A withdrawal loads no code.
-        expect(
-          slotWarnings(
-            {'armeabi-v7a': slot('armeabi-v7a')},
-            whole: true,
-            withdraw: true,
-          ),
           isEmpty,
         );
-        // arm64-v8a alone, and SO hosts, get none.
-        expect(
-          slotWarnings({'arm64-v8a': slot('arm64-v8a')}, whole: true),
-          isEmpty,
-        );
-        expect(
-          slotWarnings({
-            'armeabi-v7a': slot('armeabi-v7a', strategy: 'so'),
-          }, whole: true),
-          isEmpty,
-        );
-      });
-      test('of a bytecode build for armeabi-v7a', () {
-        expect(
-          armeabiV7aBytecodeWarning('bytecode', ['arm64-v8a', 'armeabi-v7a']),
-          startsWith('WARNING: ARMEABI_V7A_BYTECODE: '),
-        );
-        expect(armeabiV7aBytecodeWarning('bytecode', ['arm64-v8a']), isNull);
-        expect(
-          armeabiV7aBytecodeWarning('so', ['arm64-v8a', 'armeabi-v7a']),
-          isNull,
-        );
-        expect(armeabiV7aBytecodeWarning('bytecode', const []), isNull);
       });
     });
   });

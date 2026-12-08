@@ -81,7 +81,7 @@ dart run flutter_patcher build android --android-project-arg=store=play
 
 **32 位 ARM**：`--target-platform android-arm` 构建 `armeabi-v7a` 宿主，`--target-platform android-arm64,android-arm` 构建同时含两种架构的一个包。每种架构各是一个宿主，有各自的宿主策略（`abi`）、指纹、基线和补丁文件，见[补丁文件](#补丁文件)。设备运行的是它的 App 进程所属架构的宿主：64 位进程用 `arm64-v8a` 宿主，32 位进程用 `armeabi-v7a` 宿主。所以只含 `armeabi-v7a` 的 APK 装在 64 位手机上，以 32 位运行，用的是 `armeabi-v7a` 宿主。
 
-SO 在 `armeabi-v7a` 上验证过，字节码没有。`armeabi-v7a` 宿主的字节码补丁在模拟器测试中加载后崩溃，所以 `armeabi-v7a` 宿主请用 `--strategy so` 构建。为 `armeabi-v7a` 做字节码构建或补丁时，会给出警告 `ARMEABI_V7A_BYTECODE`。
+两种策略都在 32 位 ARM 设备上验证过。
 
 `armeabi-v7a` 引擎是单独的发布（`engine-armeabi-v7a`），需要为你的 Flutter 版本发布过才行。没有时，`build` 在动用 Gradle 之前就以 `ENGINE_ARTIFACT_MISSING` 失败。一次构建需要多个引擎发布时，它们必须出自同一次引擎构建，否则以 `ENGINE_MANIFEST_INVALID` 失败。本机还需要各个发布中适用于本机操作系统的 `gen_snapshot`，而某个发布可能没有（`Engine release has no gen_snapshot for host ...`）。
 
@@ -129,7 +129,6 @@ SO 在 `armeabi-v7a` 上验证过，字节码没有。`armeabi-v7a` 宿主的字
 |---|---|---|
 | `UNSIGNED` | `flutter_patcher.yaml` 中没有补丁密钥，或 `trust.enabled` 为 `false` | 设置 `trust.enabled: true`（没有密钥时先运行 `init`），然后重新构建 |
 | `BASELINE_STORE_LOCAL` | 基线只保存在项目的 `.flutter_patcher/baselines/` 中 | 设置 `baseline_store`，或传 `--baseline-store` |
-| `ARMEABI_V7A_BYTECODE` | 为 `armeabi-v7a` 构建字节码宿主（`--strategy bytecode`，即默认值）：它的补丁未在 32 位 ARM 设备上验证过 | 用 `--strategy so` 构建 |
 
 **错误**：以 `2` 退出，stderr 输出 JSON 错误。
 
@@ -237,7 +236,7 @@ dart run flutter_patcher patch android --dart-define=API_URL=https://api2.exampl
 
 > **注意**：签名宿主在本机没有私钥时，`patch` 仍以 `0` 退出，只是 `"file":null`。脚本中要检查 `file`，或在 CI 中设置 `FLUTTER_PATCHER_KEYS`。
 
-**警告**：补丁照常生成，但运行时有以下限制，见[能更新什么](architecture-zh.md#能更新什么)：`PATCH_NATIVE_ASSET_READER`（原生代码读到的仍是原资源）、`PATCH_BACKGROUND_ENTRY`（后台入口运行原代码）、`PATCH_RESOURCE_SIZE`（补丁资源常驻内存）。另有两个与多架构宿主有关：`ARMEABI_V7A_BYTECODE`（为 `armeabi-v7a` 宿主做的字节码补丁，未在 32 位 ARM 设备上验证过）和 `PATCH_PACKAGE_INCOMPLETE`（包中还有一个架构没有基线，这次运行不会给运行该架构的设备生成补丁）。
+**警告**：补丁照常生成，但运行时有以下限制，见[能更新什么](architecture-zh.md#能更新什么)：`PATCH_NATIVE_ASSET_READER`（原生代码读到的仍是原资源）、`PATCH_BACKGROUND_ENTRY`（后台入口运行原代码）、`PATCH_RESOURCE_SIZE`（补丁资源常驻内存）。另有一个与多架构宿主有关：`PATCH_PACKAGE_INCOMPLETE`（包中还有一个架构没有基线，这次运行不会给运行该架构的设备生成补丁）。
 
 **错误**：以 `2` 退出，stderr 输出 JSON 错误；改动被拒绝时附带 `details`。
 

@@ -399,7 +399,6 @@ The patch is made; part of it does not take effect everywhere.
 | Code | When it appears | If you ignore it |
 |---|---|---|
 | `UNSIGNED`, `BASELINE_STORE_LOCAL` | `build`, with the setting missing | See the entries under [Common issues](#common-issues) |
-| `ARMEABI_V7A_BYTECODE` | `build android` of a bytecode host (`--strategy bytecode`, the default) for `armeabi-v7a`, or `patch android` of such a host | SO is verified on `armeabi-v7a`; bytecode is not. Bytecode patches for `armeabi-v7a` hosts crashed after loading in emulator tests, so build those hosts with `--strategy so` |
 
 ## flutter_patcher 1.0 only
 
