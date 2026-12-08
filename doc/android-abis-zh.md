@@ -188,7 +188,17 @@ dart run flutter_patcher doctor --apk <app>   # build 输出中 "app" 字段的�
 
 ### 已验证的范围
 
-在一台 64 位手机（骁龙 662）上，App 用 `adb install --abi armeabi-v7a` 安装、以 32 位进程运行：字节码补丁和 SO 补丁都能下载、安装，并在冷启动后运行；[崩溃保护](crash-protection-zh.md)能回滚启动时崩溃的补丁。
+在一台 64 位手机（骁龙 662，Android 14）上，App 以 32 位进程运行，补丁文件开启签名：
+
+| 场景 | 结果 |
+|---|---|
+| 含两种 ABI 的包，用 `adb install --abi armeabi-v7a` 安装 | 设备下载 `armeabi-v7a` 的文件，冷启动后运行 |
+| 修改代码和资源的字节码补丁：await、Stream、异常、mixin、闭包、超过 31 位的整数 | 正常运行，结果与 64 位一致 |
+| 在第一个补丁之上再打字节码补丁，使用宿主已有的纯 Dart 包 | 正常运行 |
+| 在 `runApp` 之前抛异常的字节码补丁 | [崩溃保护](crash-protection-zh.md)在当次启动丢弃它，下次启动运行安装包自带的版本 |
+| 撤回（`patch android --withdraw`，每个 ABI 一个文件） | 下次启动运行安装包自带的版本 |
+| 修改代码和资源的 SO 补丁 | 正常运行 |
+| 只含 `armeabi-v7a` 的包，不加 `--abi` 安装，并打补丁 | 以 32 位安装；补丁（单 ABI 输出）正常运行 |
 
 ## 限制
 

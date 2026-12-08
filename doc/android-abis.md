@@ -188,7 +188,17 @@ To test the 64-bit host again, uninstall the app and install it without `--abi`.
 
 ### What has been verified
 
-On a 64-bit phone (Snapdragon 662) running the app as a 32-bit process, installed with `adb install --abi armeabi-v7a`: bytecode and SO patches download, apply and run after a cold start, and [crash protection](crash-protection.md) rolls back a patch that crashes at startup.
+On a 64-bit phone (Snapdragon 662, Android 14) running the app as a 32-bit process, with signed patch files:
+
+| Case | Result |
+|---|---|
+| Package with both ABIs, installed with `adb install --abi armeabi-v7a` | The device downloads the `armeabi-v7a` file and runs it after a cold start |
+| Bytecode patch changing code and an asset: awaits, streams, exceptions, mixins, closures, integers beyond 31 bits | Runs, with the same results as on 64-bit |
+| A second bytecode patch over the first, using a pure-Dart package the host already has | Runs |
+| Bytecode patch that throws before `runApp` | [Crash protection](crash-protection.md) drops it on that start; the next start runs the installed version |
+| Withdrawal (`patch android --withdraw`, one file per ABI) | The next start runs the installed version |
+| SO patch changing code and an asset | Runs |
+| `armeabi-v7a`-only package, installed without `--abi`, and its patch | Installs as 32-bit; the patch (single-ABI output) runs |
 
 ## Limitations
 
