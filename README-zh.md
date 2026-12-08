@@ -118,6 +118,7 @@ flutter_patcher 是一个带命令行工具的 Flutter 插件：
 | [崩溃保护](doc/crash-protection-zh.md) | 补丁启动失败时会发生什么；启动诊断 |
 | [错误码与排障](doc/troubleshooting-zh.md) | 每个错误码和警告及其处理方法 |
 | [常见问题](doc/faq-zh.md) | 简短回答和链接 |
+| [加固协议](doc/hardening-protocol-zh.md) | 威胁模型、分发完整性协议、设备证明、加固能做到与做不到什么（草案） |
 
 ## 参与贡献
 
